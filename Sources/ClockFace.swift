@@ -16,8 +16,10 @@ struct FaceLayout {
             let titleWidth=controls && !small ? min(width,card.maxX-98-left):width
             city=CGRect(x:left,y:nameY-10,width:min(max(30,titleWidth),max(78,text.titleWidth)),height:20)
             time=CGRect(x:left-1,y:clockY-12,width:min(width,text.twelve ? 109:74),height:24)
-            footer=CGRect(x:left,y:dateY-8,width:min(width,text.infoWidth),height:16)
-            holiday=CGRect(x:left,y:card.minY+(tight ? 5:7),width:min(width,max(28,text.holidayWidth+4)),height:20)
+            // A scrolled panorama can place any line under the toolbar or resize grip.
+            let lineWidth = kind == .panorama ? min(width,card.maxX-(controls ? 98:36)-left) : width
+            footer=CGRect(x:left,y:dateY-8,width:min(lineWidth,text.infoWidth),height:16)
+            holiday=CGRect(x:left,y:card.minY+(tight ? 5:7),width:min(lineWidth,max(28,text.holidayWidth+4)),height:20)
             return
         }
         let left=card.minX+12, right=card.maxX-11, mid=card.midY
@@ -95,7 +97,7 @@ struct FaceText {
         let smallFont=NSFont.systemFont(ofSize:11,weight:.regular)
         let eventFont=view.design.style == .classic ? FaceMetrics.holidayFont:smallFont
         holidayWidth=ceil((holiday as NSString).size(withAttributes:[.font:eventFont]).width)+(today ? 16:0)
-        let reading=view.weather[i].flatMap{abs(now.timeIntervalSince($0.fetched))<3600 ? $0:nil}
+        let reading=view.weather[i].flatMap{(-75..<3600).contains(now.timeIntervalSince($0.fetched)) ? $0:nil}
         if i==0,view.liveWeather(i) != nil,(view.warning?.strength(at:now) ?? 0)>0 {
             symbol="hurricane"
         } else if reading?.hazardous==true && view.liveWeather(i)==nil {
@@ -119,10 +121,16 @@ extension ClockView {
         if let hit=thumbnails[key] {return hit}
         guard let u=photoAssets[key],let src=CGImageSourceCreateWithURL(u as CFURL,nil),
               let cg=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:256,kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else{return nil}
+        #if BASIC
         let crop=CGRect(x:Double(cg.width)*0.46,y:0,width:Double(cg.height)*1.5,height:Double(cg.height)).intersection(CGRect(x:0,y:0,width:cg.width,height:cg.height))
+        #else
+        let full=CGSize(width:cg.width,height:cg.height)
+        let visible=ClockPanorama.crop(full,card:CGRect(x:0,y:0,width:59,height:38),key:key,text:false)
+        let crop=CGRect(x:visible.minX,y:full.height-visible.maxY,width:visible.width,height:visible.height)
+        #endif
         guard let part=cg.cropping(to:crop) else{return nil}
         let result=NSImage(cgImage:part,size:NSSize(width:59,height:38))
-        if thumbnails.count>=70 {thumbnails.removeAll()}
+        if thumbnails.count>=photoRegionKeys.count {thumbnails.removeValue(forKey:thumbnails.keys.first!)}
         thumbnails[key]=result;return result
     }
     private func write(_ text:String,_ frame:NSRect,_ size:CGFloat,_ weight:NSFont.Weight,_ color:NSColor = .white,digits:Bool=false) {

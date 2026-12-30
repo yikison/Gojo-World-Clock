@@ -10,6 +10,7 @@ enum ClockTower {
         return minutes-720*floor(minutes/720)
     }
     static func draw(_ date:Date,zone:TimeZone,key:String,photo:CGRect) {
+        guard WeatherPlate.find(key)==nil else{return}
         // Keep the hands correct in still mode, during resizing and after a
         // graphics context is lost. The live pass refines the same minute.
         let night=key.hasSuffix("-night")

@@ -232,6 +232,11 @@ struct ClockCanvas {
         let center=grid.rowPitch<100 ? CGFloat(44) : CGFloat(47)
         return NSRect(x:8,y:top-center-(strideY-6)/2,width:strideX-16,height:strideY-6)
     }
+    func panelCard(_ slot:Int) -> CGRect {
+        let d=offset(slot)
+        return card(top:clockHeight(for:grid.rows)-10-CGFloat(grid.row(slot)*100),slot:slot)
+            .offsetBy(dx:d.x,dy:d.y)
+    }
     func target(_ rect:NSRect, slot:Int) -> NSRect {
         let d=offset(slot)
         let clipped=rect.offsetBy(dx:d.x,dy:d.y).intersection(NSRect(origin:.zero,size:size))
@@ -536,6 +541,7 @@ final class ResizeHandle: NSView {
         let point=window.convertPoint(toScreen:event.locationInWindow)
         let size=NSSize(width:drag.frame.width+point.x-drag.point.x,
                         height:drag.frame.height+drag.point.y-point.y)
+        if !controller.clock.draggingSize { controller.beginResize() }
         controller.clock.draggingSize=true
         controller.resizeFreely(to:size,anchor:drag.frame,save:false)
     }
@@ -543,6 +549,7 @@ final class ResizeHandle: NSView {
         defer {drag=nil}
         guard let window, let controller, controller.clock.draggingSize else {return}
         controller.clock.draggingSize=false
+        controller.dragAnchor=nil
         controller.savePanelSize(window.frame.size)
         controller.layoutContent()
     }
@@ -690,8 +697,10 @@ final class ClockView: NSView {
         let part = ClockPhotoPart(photoDayPart(for:index))
         let prefix = photoRegionKeys[index] + "-"
         let key = prefix + part.rawValue
+        #if BASIC
         // World photos can have different viewpoints. Keep one raster per card.
         if (part == .morning || part == .dusk) && photoAssets[key] == nil { return prefix + "day" }
+        #endif
         return key
     }
     let photoAssets: [String:URL] = {
@@ -706,12 +715,17 @@ final class ClockView: NSView {
         }
         for region in photoRegionKeys where !ClockSlot.cities.contains(region) { for part in ClockPhotoPart.allCases {
             let key=region+"-"+part.rawValue
+            #if BASIC
             // Keep originals as a fallback; use reviewed solar-direction edits when available.
             let corrected=root.appendingPathComponent("Photos/SolarCorrected/"+key+".png")
             let original=root.appendingPathComponent("Photos/TimeOfDay/"+key+".png")
             let world=root.appendingPathComponent("Photos/World/"+key+".jpg")
             let high=root.appendingPathComponent("Photos/UHD/"+key+".jpg")
             assets[key] = [high,corrected,corrected.deletingPathExtension().appendingPathExtension("jpg"),original,original.deletingPathExtension().appendingPathExtension("jpg"),world].first { FileManager.default.fileExists(atPath:$0.path) }
+            #else
+            let url=root.appendingPathComponent("Photos/TimeOfDay/"+key+".jpg")
+            if FileManager.default.fileExists(atPath:url.path) {assets[key]=url}
+            #endif
         }}
         return assets
     }()
@@ -753,6 +767,7 @@ final class ClockView: NSView {
         return t*t*(3-2*t)
     }
     func imageCrop(_ size:NSSize,card:NSRect,key:String)->NSRect {
+        #if BASIC
         if let optic=CityPlate.all[key] {return optic.crop(size,card:card)}
         var crop=clockPhotoCrop(size:size,destination:card)
         let city=String(key.split(separator:"-").first ?? "")
@@ -793,6 +808,12 @@ final class ClockView: NSView {
         }
         crop.origin.y=remaining-y
         return crop
+        #else
+        let city=String(key.prefix { $0 != "-" })
+        let slot=ClockSlot.cities.contains(city) ? ClockSlot(rawValue:String(key.dropFirst(city.count+1))) : nil
+        let trim=slot.map {clockSunriseLeadingCrop[city+"-"+$0.geometry] ?? 0} ?? 0
+        return ClockPanorama.crop(size,card:card,key:key,trim:trim,text:design.style != .split)
+        #endif
     }
     func drawPhotoLight(_ index:Int,kind:CardKind,card:NSRect,imageFrame:NSRect,skyOpacity:CGFloat=1) {
         #if !BASIC
@@ -875,7 +896,11 @@ final class ClockView: NSView {
         let budget = movingOriginal ? max(1024,photoRasterWidth*5/4):photoRasterWidth+128
         guard let url=photoAssets[key], let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
               let thumbnail=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:min(4096,budget),kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else {return nil}
+        #if BASIC
         let leadingCrop = clockSunriseLeadingCrop[optics] ?? 0
+        #else
+        let leadingCrop = ClockSlot.cities.contains(city) ? (clockSunriseLeadingCrop[optics] ?? 0) : 0
+        #endif
         // Keep the Shenzhen ImageIO raster for both AppKit and Metal. A second
         // pass through compactCardImage attenuates thin windows and roof lines.
         if city=="shenzhen",leadingCrop==0 {
@@ -999,17 +1024,27 @@ struct ClockWeatherCache {
     // Legacy index 0 held Beijing weather. A city key prevents showing it for Shenzhen.
     static func key(for index:Int) -> String { index == 0 || index >= legacyKeys.count ? photoRegionKeys[index] : String(index) }
 
+    // A malformed city must not discard the rest of a valid cache file.
+    private struct Entry: Decodable {
+        let value:WeatherReading?
+        init(from decoder:Decoder) throws {
+            value=try? WeatherReading(from:decoder)
+        }
+    }
     static func decode(_ data:Data) throws -> [Int:WeatherReading] {
-        let stored = try JSONDecoder().decode([String:WeatherReading].self,from:data)
+        let stored = try JSONDecoder().decode([String:Entry].self,from:data)
         var readings:[Int:WeatherReading] = [:]
         for index in locations.indices {
-            readings[index] = stored[key(for:index)]
+            guard let row=stored[key(for:index)]?.value,
+                  (0...1).contains(row.isDay), (0...99).contains(row.code),
+                  (-100...70).contains(row.temperature) else {continue}
+            readings[index]=row
         }
         return readings
     }
 
     static func encode(_ readings:[Int:WeatherReading]) throws -> Data {
-        try JSONEncoder().encode(Dictionary(uniqueKeysWithValues:readings.map {
+        try JSONEncoder().encode(Dictionary(uniqueKeysWithValues:readings.filter {photoRegionKeys.indices.contains($0.key)}.map {
             (key(for:$0.key),$0.value)
         }))
     }
@@ -1023,13 +1058,16 @@ final class ClockPanel: NSPanel {
         }
         if event.type == .scrollWheel, let controller=delegate as? ClockController,
            let clock=controller.clock, clock.canvas.overflow > 0 {
-            let delta=event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 18)
+            guard !clock.draggingSize else {return}
+            // Both axes navigate the same list. Do not add diagonal deltas twice.
+            let x=event.scrollingDeltaX, y=event.scrollingDeltaY
+            let delta=(abs(x)>abs(y) ? x:y) * (event.hasPreciseScrollingDeltas ? 1 : 18)
             let next=min(clock.canvas.overflow,max(0,clock.scrollPosition-delta/clock.canvas.scale))
             if next==clock.scrollPosition {return}
             controller.scrolling=true
             controller.scrollEnd?.invalidate()
             let end=Timer(timeInterval:0.14,repeats:false){[weak controller] _ in
-                controller?.scrolling=false;controller?.layoutContent()
+                controller?.endScrolling();controller?.layoutContent()
             }
             controller.scrollEnd=end;RunLoop.main.add(end,forMode:.common)
             clock.scrollPosition=next
@@ -1070,6 +1108,50 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var weatherRequestID:UUID?
     var scrolling=false
     var scrollEnd:Timer?
+    func endScrolling() {
+        scrollEnd?.invalidate()
+        scrollEnd=nil
+        scrolling=false
+    }
+    fileprivate enum ScrollAnchor {
+        case bottom, city(Int,CGFloat), reveal(Int)
+    }
+    private var pendingAnchor:ScrollAnchor?
+    fileprivate var dragAnchor:ScrollAnchor?
+    func beginResize() {
+        endScrolling()
+        dragAnchor=currentAnchor()
+    }
+    private func currentAnchor(keeping cities:Set<Int>?=nil) -> ScrollAnchor? {
+        let a=clock.canvas
+        guard a.scroll>0 else {return nil}
+        if a.overflow-a.scroll<0.5 {return .bottom}
+        for (slot,i) in clock.displayedCities.enumerated() {
+            if let cities, !cities.contains(i) {continue}
+            if slot==0 && a.arrangement?.side==true {continue}
+            let card=a.panelCard(slot)
+            if card.maxY<=a.size.height+0.01 && card.minY>=0 {
+                return .city(i,a.size.height-card.maxY)
+            }
+        }
+        return nil
+    }
+    private func restoreAnchor(_ anchor:ScrollAnchor) {
+        let a=clock.canvas
+        var target=a.scroll
+        switch anchor {
+        case .bottom: target=a.overflow
+        case .city(let i,_), .reveal(let i):
+            guard let slot=clock.displayedCities.firstIndex(of:i) else {return}
+            if slot==0 && a.arrangement?.side==true {return}
+            let card=a.panelCard(slot)
+            if case .city(_,let gap)=anchor {
+                target+=a.size.height-card.maxY-min(gap,max(0,a.size.height-card.height))
+            } else if card.maxY>a.size.height {target-=card.maxY-a.size.height}
+            else if card.minY<0 {target-=card.minY}
+        }
+        clock.scrollPosition=min(a.overflow,max(0,target))
+    }
     #if !BASIC
     var motion:ClockMotion?
     #endif
@@ -1110,6 +1192,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func resizeFreely(to requested:NSSize,anchor:NSRect,save:Bool=true) {
         guard let screen=(panel.screen ?? NSScreen.main)?.visibleFrame else {return}
         let size=boundedSize(requested,screen:screen)
+        if pendingAnchor == nil {pendingAnchor=clock.draggingSize ? dragAnchor : currentAnchor()}
         clock.freeLayout=true
         clock.columns=ClockGrid.free(count:clock.selectedLocations.count,size:size).columns
         let x=max(screen.minX,min(anchor.minX,screen.maxX-size.width))
@@ -1134,7 +1217,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let width = size.width, height = size.height
         let x = max(screen.minX, min(anchor.minX, screen.maxX - width))
         let y = max(screen.minY, min(anchor.maxY - height, screen.maxY - height))
-        panel.setFrame(NSRect(x:x,y:y,width:width,height:height),display:true)
+        panel.setFrame(NSRect(x:x,y:y,width:width,height:height),display:false)
         layoutContent()
         if saveWidth { settings.set(max(220, min(requested, 520)), forKey: "clockWidth") }
     }
@@ -1142,6 +1225,10 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let root=panel.contentView else {return}
         let grid = clock.grid
         clock.frame=root.bounds
+        if let anchor=pendingAnchor {
+            pendingAnchor=nil
+            restoreAnchor(anchor)
+        }
         let canvas=clock.canvas, scale=canvas.scale
         clock.scrollPosition=canvas.scroll
         for view in root.subviews where view is NSVisualEffectView {view.frame=root.bounds;view.layer?.cornerRadius=24*scale}
@@ -1194,7 +1281,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeHandle?.frame=NSRect(x:root.bounds.width-32,y:2,width:30,height:30)
         clock.needsDisplay=true
         #if !BASIC
-        if scrolling || clock.draggingSize {motion?.layout()} else {motion?.refresh()}
+        if scrolling || clock.draggingSize {motion?.layoutDuringInteraction()} else {motion?.refresh()}
         #endif
     }
     func windowDidBecomeKey(_ notification:Notification) {
@@ -1420,7 +1507,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if clock.photoStyle, !scrolling, !clock.draggingSize, panel.isVisible,
            panel.occlusionState.contains(.visible), (0...90).contains(instant.timeIntervalSince(clock.now)),
            clock.displayedCities.contains(where:{ i in
-               guard let current=clock.photoSlot(for:i) else {return false}
+               guard motion?.scenes[i] != nil,let current=clock.photoSlot(for:i) else {return false}
                let place=locations[i]
                return current != ClockSlot.at(instant,latitude:place.latitude,longitude:place.longitude)
            }), !ClockGlass.still, !ProcessInfo.processInfo.isLowPowerModeEnabled {
@@ -1435,7 +1522,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         firstTick = firstTick ?? clock.now; tickCount += 1
         layoutContent();fetchWeather()
         if let picker = cityPicker, picker.panel.isVisible, picker.panel.firstResponder as? NSTextView == nil || picker.search.currentEditor() != nil {
-            picker.refresh()
+            picker.refreshTimes()
         }
         updateClockAccessibility()
     }
@@ -1474,12 +1561,6 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard let screen = NSScreen.main?.visibleFrame ?? visible.first else { return }
         var origin = NSPoint(x: screen.minX+30, y: screen.maxY-panel.frame.height-235)
-        // Place below the existing quota panel when its saved position is visible.
-        if let quota = UserDefaults(suiteName: "local.codex.quota-widget"), quota.object(forKey: "positionX") != nil {
-            let candidate = NSPoint(x: quota.double(forKey: "positionX"), y: quota.double(forKey: "positionY")-panel.frame.height-12)
-            let rect = NSRect(origin: candidate, size: panel.frame.size)
-            if visible.contains(where: { $0.contains(rect) }) { origin = candidate }
-        }
         if !visible.contains(where: { $0.contains(NSRect(origin:origin,size:panel.frame.size)) }) {
             origin.x=max(screen.minX,min(origin.x,screen.maxX-panel.frame.width))
             origin.y=max(screen.minY,min(origin.y,screen.maxY-panel.frame.height))
@@ -1546,6 +1627,10 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func setLocations(_ selected: Set<Int>) {
         guard !selected.isEmpty, selected.isSubset(of:locations.indices), selected != clock.selectedLocations else { return }
         activePopover?.close()
+        let added=selected.subtracting(clock.selectedLocations)
+        endScrolling()
+        if added.count==1,let i=added.first {pendingAnchor = .reveal(i)}
+        else if added.isEmpty {pendingAnchor=currentAnchor(keeping:selected)}
         let kept = clock.manualOrder.filter { selected.contains($0) }
         clock.manualOrder = kept + selected.subtracting(kept).sorted()
         settings.set(clock.manualOrder.map { photoRegionKeys[$0] },forKey:"clockOrder")

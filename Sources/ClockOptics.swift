@@ -11,16 +11,8 @@ struct CityPlate {
         self.focus=focus;self.top=top;self.bottom=bottom
         self.sky=sky;self.obstructions=obstructions;self.leftMatte=leftMatte
     }
-    #if BASIC
+    // The four former Paris viewpoints were retired with the single-camera set.
     static let all=[String:CityPlate]()
-    #else
-    static let all:[String:CityPlate]=[
-        "paris-morning":CityPlate(0.498,0.233,1.00,0.822,[(0.44,0.56,0.713),(0.466,0.535,0.475),(0.484,0.516,0.322)]),
-        "paris-day":CityPlate(0.501,0.077,0.950,0.626,[(0.415,0.59,0.541),(0.456,0.546,0.404),(0.478,0.521,0.137)]),
-        "paris-dusk":CityPlate(0.301,0.087,0.987,0.546,[(0.255,0.347,0.424),(0.278,0.324,0.224),(0.29,0.314,0.12),(0.338,0.367,0.464)]),
-        "paris-night":CityPlate(0.405,0.128,0.978,0.520,[(0,0.149,0.340),(0.135,0.363,0.443),(0.361,0.449,0.406),(0.390,0.421,0.166),(0.492,0.535,0.403)]),
-    ]
-    #endif
     func crop(_ source:CGSize,card:CGRect)->CGRect {
         let aspect=card.width/max(1,card.height)
         let h=bottom-top

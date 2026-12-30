@@ -41,6 +41,7 @@ enum Horizon {
         "warsaw":[42,42,42,40,27,26,22,6,6,33],"zurich":[48,44,43,41,39,34,12,5,35,42]
     ]
     static func heights(_ key:String,_ map:SceneMap)->[Float] {
+        if let plate=WeatherPlate.find(key) {return plate.horizon()}
         if let plate=CityPlate.all[key] {return plate.horizon()}
         var top=Float(map.sky[3])
         var cuts:[(Float,Float,Float)]=[]
@@ -122,10 +123,12 @@ final class WindRaster:NSImage {
 }
 
 final class WindPhoto {
+    let shore:MTLTexture?
     let photo,sky:MTLTexture
     weak var source:NSImage?
     init?(_ gpu:WindGPU,_ source:NSImage,_ scene:ClockScene) {
         self.source=source
+        shore=scene.plate?.mask(gpu)
         if let shared=(source as? WindRaster)?.texture {photo=shared}
         else {
             guard let cg=source.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
@@ -141,7 +144,7 @@ final class WindPhoto {
               let pass=command.makeComputeCommandEncoder() else{return nil}
         sky=clouds
         let line=Horizon.heights(scene.key,scene.scene)
-        let trim=Float(clockSunriseLeadingCrop[scene.key] ?? 0)
+        let trim:Float=scene.plate != nil ? 0:Float(clockSunriseLeadingCrop[scene.key] ?? 0)
         let roof:[Float]=trim == 0 ? line:line.indices.map { i in
             let j=min(511,Int(trim*512+Float(i)*(1-trim)))
             return max(0,(line[j]-trim/2)/(1-trim))
@@ -195,7 +198,7 @@ final class WindGPU {
         return t
     }
     @discardableResult
-    func render(_ scenes:[Int:ClockScene],size:CGSize,time:Double,elapsed:[Int:Double]=[:],to target:MTLTexture,present:CAMetalDrawable?=nil)->MTLCommandBuffer? {
+    func render(_ scenes:[Int:ClockScene],size:CGSize,time:Double,elapsed:[Int:Double]=[:],to target:MTLTexture,present:CAMetalDrawable?=nil,scheduled:(()->Void)?=nil)->MTLCommandBuffer? {
         let pass=MTLRenderPassDescriptor(),att=pass.colorAttachments[0]!
         att.texture=target;att.loadAction = .clear;att.storeAction = .store;att.clearColor=MTLClearColorMake(0,0,0,0)
         guard let command=queue.makeCommandBuffer(),let draw=command.makeRenderCommandEncoder(descriptor:pass) else{return nil}
@@ -215,11 +218,12 @@ final class WindGPU {
                 params.z=Float(ClockTower.minutes(at:Date(),in:locations[s.seed].zone))
             }
             uniforms[0]=screen;uniforms[1]=rect
-            let state=s.weatherBlend.value(at:progress)
+            var state=s.weatherBlend.value(at:progress)
+            if s.economy {state.sz.y=0} // Also suppress pending transitions on battery.
             uniforms[21]=state.sz;uniforms[22]=state.wx
             let drive=max(state.sz.w,state.wx.w)
             uniforms[2]=V4(seconds,Float(s.seed),max(s.wind,drive),fade)
-            uniforms[3]=s.water;uniforms[4]=params;uniforms[5]=s.sun
+            uniforms[3]=s.plate != nil && p.shore == nil ? V4(repeating:-1):s.water;uniforms[4]=params;uniforms[5]=s.sun
             uniforms[6]=V4(Float(r.width),Float(r.height),Float(s.layer.cornerRadius),s.shade)
             uniforms[7]=V4(s.overlay == nil ? 0:1,Float(target.width)/Float(size.width),0,Float(p.photo.width)/Float(p.photo.height))
             for i in s.score.indices {uniforms[8+i]=s.score[i]}
@@ -229,6 +233,7 @@ final class WindGPU {
                 draw.setFragmentBytes($0.baseAddress!,length:$0.count,index:0)
             }
             draw.setFragmentTexture(p.photo,index:0);draw.setFragmentTexture(p.sky,index:1);draw.setFragmentTexture(mask,index:2)
+            draw.setFragmentTexture(p.shore ?? mask,index:4)
             draw.setFragmentTexture(s.overlay ?? mask,index:3)
             var port = s.parameters.x==1 || (5...7).contains(s.parameters.x)
             #if WIDGET_CHECKS
@@ -242,7 +247,8 @@ final class WindGPU {
             }
         }
         draw.endEncoding()
-        if let present {command.present(present)}
+        if let scheduled {command.addScheduledHandler { _ in DispatchQueue.main.async(execute:scheduled) }}
+        else if let present {command.present(present)}
         command.commit()
         return command
     }
@@ -294,6 +300,28 @@ final class WindDisplay {
     private var holdsCameraFrame=false
     private let drawableQueue=DispatchQueue(label:"local.clock.drawable",qos:.utility)
     private var requestingDrawable=false
+    private var retriedSize=CGSize.zero
+    private struct Placement:Equatable {
+        let frame,projection:CGRect
+        let texture:ObjectIdentifier?
+    }
+    private var placements=[Int:Placement]()
+    private var displayed=[Int:Placement]()
+    private var generation=0
+    // During a scroll the previous drawable can move with the same cards.
+    // Never move an old card into the bounds occupied by a different city.
+    private func offset(_ previous:[Int:Placement],in bounds:CGRect)->CGPoint? {
+        guard let (i,a)=previous.first(where:{placements[$0.key] != nil}),let b=placements[i] else{return nil}
+        let dx=b.frame.minX-a.frame.minX, dy=b.frame.minY-a.frame.minY
+        for (id,p) in previous {
+            let shifted=p.frame.offsetBy(dx:dx,dy:dy)
+            if !shifted.intersects(bounds){continue}
+            guard let q=placements[id],q.texture==p.texture,q.projection==p.projection,
+                  q.frame.size==shifted.size,abs(q.frame.minX-shifted.minX)<0.001,
+                  abs(q.frame.minY-shifted.minY)<0.001 else{return nil}
+        }
+        return CGPoint(x:dx,y:dy)
+    }
     #if WIDGET_CHECKS
     private(set) var submitted=0
     private(set) var phaseTimes=[Int:Double]()
@@ -303,6 +331,8 @@ final class WindDisplay {
     private weak var owner:ClockMotion?
     func stop(keepPresentation:Bool=false) {
         phases.pauseAbsent()
+        generation &+= 1
+        placements.removeAll();displayed.removeAll()
         timer?.invalidate();timer=nil;rate=0
         if keepPresentation && holdsCameraFrame {return}
         output?.removeFromSuperlayer();output=nil;holdsCameraFrame=false
@@ -319,26 +349,43 @@ final class WindDisplay {
         else {
             output=CAMetalLayer();self.output=output
             output.device=gpu.device;output.pixelFormat = .bgra8Unorm;output.isOpaque=false
+            output.presentsWithTransaction=true
             output.framebufferOnly=true;output.maximumDrawableCount=2
             root.addSublayer(output)
         }
         // Both playback rates use the same pixel grid as the AppKit photo.
         let k=motion.owner?.panel.backingScaleFactor ?? 2
         if output.contentsScale != k {output.contentsScale=k}
-        if output.frame != root.bounds {output.frame=root.bounds}
+        let resized=output.bounds.size != root.bounds.size
+        if resized {
+            output.frame=root.bounds
+            displayed.removeAll()
+        }
         let pixels=CGSize(width:ceil(size.width*k),height:ceil(size.height*k))
         if output.drawableSize != pixels {output.drawableSize=pixels}
-        let fps=eco ? 9:18
+        // One shared pass, including the bottom rows. Bound the refresh
+        // rate on dense panels instead of leaving visible cards motionless.
+        let fps=eco || motion.scenes.count>8 ? 9:18
+        let next=motion.scenes.mapValues {
+            Placement(frame:$0.layer.frame,projection:$0.projected,texture:$0.photo.map(ObjectIdentifier.init))
+        }
+        let moved=resized || placements != next
+        if moved {
+            placements=next
+            if let shift=offset(displayed,in:root.bounds) {
+                output.frame=root.bounds.offsetBy(dx:shift.x,dy:shift.y)
+                output.opacity=1
+            } else {output.opacity=0}
+        }
         if fps != rate {
             timer?.invalidate();rate=fps
             let pulse=Timer(timeInterval:1/Double(rate),repeats:true){[weak self] _ in self?.frame()}
             timer=pulse;RunLoop.main.add(pulse,forMode:.common)
-            frame()
         }
+        if moved {frame()}
     }
     private func frame() {
-        // The two-drawable pool already gates submissions. Only one acquisition
-        // can be pending, so no per-command CPU completion callback is needed.
+        // Only one acquisition may be pending. Render the current layout on return.
         guard rate>0,let output,!requestingDrawable else{return}
         requestingDrawable=true
         // CAMetalLayer can wait for a recyclable drawable during resize or
@@ -352,12 +399,31 @@ final class WindDisplay {
     private func submit(_ drawable:CAMetalDrawable?,from output:CAMetalLayer) {
         requestingDrawable=false
         guard rate>0,self.output===output,let owner,!owner.scenes.isEmpty,
-              let drawable,let gpu=WindGPU.shared,
-              drawable.texture.width==Int(output.drawableSize.width),drawable.texture.height==Int(output.drawableSize.height)
-        else {return}
+              let drawable,let gpu=WindGPU.shared else{return}
+        guard drawable.texture.width==Int(output.drawableSize.width),
+              drawable.texture.height==Int(output.drawableSize.height) else {
+            // A pre-resize acquisition may return after the next layout.
+            // Retry once per size instead of waiting a full battery tick.
+            if retriedSize != output.drawableSize {retriedSize=output.drawableSize;frame()}
+            return
+        }
+        retriedSize = .zero
         let now=CACurrentMediaTime(),interval=1/Double(rate)
         let elapsed=owner.scenes.mapValues {phases.next($0.seed,key:$0.playbackKey,at:now,interval:interval)}
-        guard gpu.render(owner.scenes,size:output.bounds.size,time:0,elapsed:elapsed,to:drawable.texture,present:drawable) != nil
+        let sent=placements,token=generation,size=output.bounds.size
+        // Present and rebase in one CA transaction. The scheduling callback
+        // runs on main, without waiting for the GPU on the scrolling thread.
+        let show:()->Void = { [weak self] in
+            guard let self,self.output===output,self.generation==token,output.bounds.size==size,
+                  let shift=self.offset(sent,in:output.bounds) else{return}
+            self.displayed=sent
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            output.frame=CGRect(origin:shift,size:size)
+            output.opacity=1
+            drawable.present()
+            CATransaction.commit()
+        }
+        guard gpu.render(owner.scenes,size:size,time:0,elapsed:elapsed,to:drawable.texture,present:drawable,scheduled:show) != nil
         else {return}
         for (i,scene) in owner.scenes {phases.record(elapsed[i]!,for:i,key:scene.playbackKey,at:now)}
         holdsCameraFrame=owner.scenes.values.contains{$0.overlay != nil}

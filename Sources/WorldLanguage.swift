@@ -34,7 +34,12 @@ enum W {
         return try? JSONDecoder().decode(type,from:data)
     }
     static let copy = load("WorldUI",[String:[String:String]].self) ?? [:]
-    static let festivals = load("Festivals",[String:[String:[String]]].self) ?? [:]
+    // Keep local translations and fill gaps in newly added regional holidays.
+    static let festivals: [String:[String:[String]]] = {
+        let rows = load("Festivals",[String:[String:[String]]].self) ?? [:]
+        let english = rows["en"] ?? [:]
+        return rows.mapValues { $0.merging(english) { local,_ in local } }
+    }()
     static let weatherLabels=[
         "zh-Hant":"動態天氣",
         "en":"Dynamic weather",
@@ -182,7 +187,10 @@ extension ClockController {
         let k=pair[0], v=pair[1]
         if W.mode != "custom" && ((k=="world.display" && v=="custom") || k.hasPrefix("world.lang.")) {
             // Preserve each current card until it is explicitly changed.
-            for i in locations.indices where settings.object(forKey:"world.lang."+photoRegionKeys[i])==nil {
+            // Direct city edits start from what is displayed. Explicitly returning
+            // to Custom instead restores the previously saved choices.
+            let editingCity = k.hasPrefix("world.lang.")
+            for i in locations.indices where editingCity || settings.object(forKey:"world.lang."+photoRegionKeys[i])==nil {
                 settings.set(W.lang(i),forKey:"world.lang."+photoRegionKeys[i])
             }
         }

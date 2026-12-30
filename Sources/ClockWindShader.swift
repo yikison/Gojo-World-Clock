@@ -91,7 +91,7 @@ float3 cloudLayer(texture2d<float> photo,texture2d<float> sky,float2 uv,float4 h
 
 // Wave phase is periodic, with a perspective-dependent wavelength. The
 // reflected colour is sampled from this very patch of water, not white dots.
-float3 waterColour(texture2d<float> photo,float2 uv,float2 w,float phase,float wind,float seed,bool night,bool bay) {
+float3 waterColour(texture2d<float> photo,float2 uv,float2 w,float phase,float wind,float seed,bool night,bool bay,texture2d<float> shore,bool measured) {
     float d=clamp(w.y,0.,1.);
     float2 p=float2(uv.x,log(1.+d*3.));
     float t=phase*tau;
@@ -102,14 +102,25 @@ float3 waterColour(texture2d<float> photo,float2 uv,float2 w,float phase,float w
     float slope=(a-.5)*1.55+(b-.5)*.89+.19*chop;
     float force=(.45+.62*wind+.38*gust)*(.38+.62*d);
     float2 v=float2(.0024*slope,.011*slope+.002*chop)*force;
-    float3 reflected=photo.sample(linearEdge,uv+v).rgb;
-    float3 hit=photo.sample(linearEdge,uv+float2(-v.x,v.y*1.75)).rgb;
+    float2 first=uv+v, second=uv+float2(-v.x,v.y*1.75);
+    float3 reflected=photo.sample(linearEdge,first).rgb;
+    float3 hit=photo.sample(linearEdge,second).rgb;
+    // Confine both reflection samples to the water polygon. Fade back to
+    // the local colour across the inset shore instead of pulling in land.
+    if(measured) {
+        float3 local=photo.sample(linearEdge,uv).rgb;
+        reflected=mix(local,reflected,smoothstep(.08,.98,shore.sample(linearEdge,first).r));
+        hit=mix(local,hit,smoothstep(.08,.98,shore.sample(linearEdge,second).r));
+    }
     reflected=mix(reflected,hit,.26);
     float glint=smoothstep(.56,1.12,slope+.15*chop);
     float3 lamp=night ? float3(1.,.59,.22):float3(.85,.93,1.);
     float light=.10+max(hit.r,reflected.r);
     if(bay && night)light+=.60*exp(-pow(abs(uv.x-.655)*24.,2.));
     return reflected*(1.+.31*slope*force)+lamp*glint*light*force*.29;
+}
+float3 waterColour(texture2d<float> photo,float2 uv,float2 w,float phase,float wind,float seed,bool night,bool bay) {
+    return waterColour(photo,uv,w,phase,wind,seed,night,bay,photo,false);
 }
 
 float spot(float2 p,float2 c,float2 span) {
@@ -139,7 +150,7 @@ float3 cameraDetail(texture2d<float> image,float2 pos,float3 center,float amount
 fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
                         texture2d<float> photo [[texture(0)]],texture2d<float> sky [[texture(1)]],
                         texture2d<float> mask [[texture(2)]],texture2d<float> caption [[texture(3)]],
-                        texture2d<float> fleet [[texture(5)]]) {
+                        texture2d<float> shore [[texture(4)]],texture2d<float> fleet [[texture(5)]]) {
     if(any(in.uv<0.) || any(in.uv>1.))discard_fragment();
     bool camera=p.cinema.x>.5;
     float2 uv=(camera && p.city.x==3.) ? manhattanRay(in.st,p):in.st;
@@ -147,7 +158,9 @@ fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
     // repeat the pylon into this area when the camera changes direction.
     if(uv.y<0.)uv=float2(uv.x+(abs(uv.x-.623)<.018 ? .036:0.),-uv.y);
 
-    if(!camera && uv.x<0.)discard_fragment();
+    // The static underlay owns the soft margin, including camera cards.
+    // A clamp-to-edge sample here would smear the first shoreline column.
+    if(p.crop.x+in.uv.x*p.crop.z<0. || (!camera && any(uv>1.)))discard_fragment();
     float extension=1.;
     if(camera && p.city.x==4. && uv.x<.156) {
         extension=smoothstep(-.025,.156,uv.x);
@@ -178,6 +191,7 @@ fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
     float4 here=sky.sample(linearEdge,float2(uv.x,uv.y/.64));
     here.a*=(1.-smoothstep(.55,.64,uv.y))*step(.001,abs(p.breeze.x));
     float2 w=(uv-p.water.xy)/max(p.water.zw-p.water.xy,float2(.001));
+    bool measured=id==0 && p.city.z==1.;
     if(here.a>.002) {
         float dist=length((uv-p.sun.xy)*float2(2.65,1.));
         here.a*=smoothstep(.035,.27,dist)*(1.-p.sun.z*.7);
@@ -189,12 +203,13 @@ fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
     } else if((id==0 || id>7 || p.city.w>.5) && all(w>0.) && all(w<1.)) {
         alpha=soft(w.x,0.,1.,.047)*soft(w.y,0.,1.,.09);
         if(id==1)alpha*=1.-smoothstep(.586,.635,uv.x)*smoothstep(.70,.79,uv.y);
-        rgb=waterColour(photo,uv,w,phase,wind*p.breeze.w,seed,night,id==1);
+        if(measured)alpha*=shore.sample(linearEdge,uv).r;
+        if(alpha>.001)rgb=waterColour(photo,uv,w,phase,wind*p.breeze.w,seed,night,id==1,shore,measured);
     }
     float3 base=mix(raw,rgb,alpha);
     rgb=base;
     if(id==0 || id>7) {
-        rgb=cityScene(uv,base,raw,photo,p,phase,wind,night,dark);
+        if(!measured)rgb=cityScene(uv,base,raw,photo,p,phase,wind,night,dark);
     } else if(p.event[1].x>0. || p.city.w>.5) {
         // SEVEN_BEGIN
         switch(id) {

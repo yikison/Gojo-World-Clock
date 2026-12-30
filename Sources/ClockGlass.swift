@@ -7,6 +7,19 @@ enum ClockGlass {
     static var dark: Bool { NSAppearance.currentDrawing().bestMatch(from:[.darkAqua,.aqua]) == .darkAqua }
     static var ink: NSColor { dark ? .white : NSColor(srgbRed:0.07,green:0.13,blue:0.21,alpha:1) }
     static var blue: NSColor { dark ? NSColor(srgbRed:0.4,green:0.8,blue:1,alpha:1) : NSColor(srgbRed:0.01,green:0.32,blue:0.69,alpha:1) }
+    // Resolve when drawn so a visible panel follows system appearance changes.
+    static let accentInk = NSColor(name:nil) { appearance in
+        appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
+            ? NSColor(srgbRed:0.49,green:0.82,blue:1,alpha:1)
+            : NSColor(srgbRed:0.015,green:0.27,blue:0.59,alpha:1)
+    }
+    static let detailInk = NSColor(name:nil) { appearance in
+        if contrast {return .labelColor}
+        return NSColor(white:appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? 0.81:0.32,alpha:1)
+    }
+    static var selectionFill:NSColor {
+        dark ? NSColor(srgbRed:0.015,green:0.23,blue:0.55,alpha:1) : ocean
+    }
     static let ocean=NSColor(srgbRed:0.01,green:0.36,blue:0.79,alpha:1)
     static func lens(_ rect:NSRect, radius:CGFloat, tint:NSColor?=nil, active:Bool=false) {
         let p=NSBezierPath(roundedRect:rect.insetBy(dx:0.5,dy:0.5),xRadius:radius,yRadius:radius)
@@ -50,7 +63,13 @@ class GlassButton:NSButton {
         let r=bounds.insetBy(dx:down && !ClockGlass.still ? 1.5:0,dy:down && !ClockGlass.still ? 1.5:0)
         let filled=(prominent || selected) && isEnabled
         let color=filled || onPhoto ? NSColor.white : ClockGlass.ink
-        if filled || !quiet || hot || down {
+        if quiet && !onPhoto {
+            if filled || hot || down {
+                let tint = filled ? ClockGlass.selectionFill : NSColor.labelColor.withAlphaComponent(down ? 0.16 : 0.075)
+                tint.setFill()
+                NSBezierPath(roundedRect:r.insetBy(dx:1,dy:2),xRadius:9,yRadius:9).fill()
+            }
+        } else if filled || !quiet || hot || down {
             let tint:NSColor? = filled ? ClockGlass.ocean : (onPhoto ? NSColor(white:0.06,alpha:ClockGlass.solid ? 1:0.60):nil)
             ClockGlass.lens(r,radius:r.height/2,tint:tint,active:filled || onPhoto)
             if hot || down {
@@ -59,7 +78,7 @@ class GlassButton:NSButton {
             }
         }
         let text=imagePosition == .imageOnly ? "" : title
-        let alpha:CGFloat=isEnabled ? 1:0.50
+        let alpha:CGFloat=isEnabled ? 1:0.42
         let icon=imagePosition == .noImage ? nil:image
         let iconSpace:CGFloat=icon == nil ? 0: (text.isEmpty ? 0:22)
         var f=font ?? .systemFont(ofSize:12,weight:.medium)
@@ -92,20 +111,85 @@ class GlassButton:NSButton {
 }
 
 final class GlassSegments:NSSegmentedControl {
+    override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
+
+    // Match the equal-width artwork, including its top and bottom padding.
+    func segment(at point:NSPoint) -> Int? {
+        guard isEnabled, segmentCount > 0, bounds.width > 0, bounds.contains(point) else { return nil }
+        let index = Int((point.x - bounds.minX) / bounds.width * CGFloat(segmentCount))
+        return index < segmentCount && isEnabled(forSegment:index) ? index : nil
+    }
+
+    private var hotSegment:Int? { didSet { if oldValue != hotSegment { needsDisplay=true } } }
+    private var hoverArea:NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea {removeTrackingArea(hoverArea)}
+        let area=NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeAlways,.mouseEnteredAndExited,.mouseMoved],owner:self,userInfo:nil)
+        addTrackingArea(area);hoverArea=area
+    }
+    override func mouseEntered(with event:NSEvent) {mouseMoved(with:event)}
+    override func mouseMoved(with event:NSEvent) {hotSegment=segment(at:convert(event.locationInWindow,from:nil))}
+    override func mouseExited(with event:NSEvent) {hotSegment=nil}
     override func draw(_ dirtyRect:NSRect) {
-        guard segmentCount>0 else{return}
-        ClockGlass.lens(bounds,radius:bounds.height/2,tint:NSColor.gray.withAlphaComponent(0.14))
-        let w=bounds.width/CGFloat(segmentCount)
+        guard segmentCount>0, trackingMode == .selectOne else {super.draw(dirtyRect);return}
+        let rail=bounds.insetBy(dx:1,dy:max(1,(bounds.height-30)/2))
+        let path=NSBezierPath(roundedRect:rail,xRadius:8,yRadius:8)
+        NSColor.labelColor.withAlphaComponent(ClockGlass.dark ? 0.115:0.075).setFill();path.fill()
+        if ClockGlass.contrast { NSColor.labelColor.setStroke();path.stroke() }
+        if window?.firstResponder === self && window?.isKeyWindow == true {
+            NSColor.keyboardFocusIndicatorColor.setStroke();path.lineWidth=2;path.stroke()
+        }
+        let step=bounds.width/CGFloat(segmentCount)
         for i in 0..<segmentCount {
-            let r=NSRect(x:w*CGFloat(i),y:0,width:w,height:bounds.height).insetBy(dx:2,dy:2)
-            let on=i==selectedSegment
-            if on {ClockGlass.lens(r,radius:r.height/2,tint:ClockGlass.ocean,active:true)}
-            let str=(label(forSegment:i) ?? "") as NSString
-            var sz:CGFloat=12
-            while sz>9.5 && str.size(withAttributes:[.font:NSFont.systemFont(ofSize:sz,weight:.semibold)]).width>r.width-6 {sz-=0.5}
-            let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:sz,weight:on ? .semibold:.regular),.foregroundColor:on ? NSColor.white:ClockGlass.ink]
-            let s=str.size(withAttributes:attrs)
-            str.draw(at:NSPoint(x:r.midX-s.width/2,y:floor(r.midY-s.height/2)),withAttributes:attrs)
+            let rect=NSRect(x:step*CGFloat(i)+2,y:rail.minY+2,width:step-4,height:rail.height-4)
+            let selected=i==selectedSegment, enabled=isEnabled && isEnabled(forSegment:i)
+            let pressed=enabled && pressedSegment==i
+            let chip=NSBezierPath(roundedRect:rect,xRadius:6,yRadius:6)
+            if selected || pressed || (enabled && hotSegment==i) {
+                let fill:NSColor=selected && enabled ? ClockGlass.selectionFill : NSColor.labelColor.withAlphaComponent(pressed ? 0.18:0.09)
+                fill.setFill();chip.fill()
+                if selected && pressed { NSColor.black.withAlphaComponent(0.16).setFill();chip.fill() }
+            }
+            let text=(label(forSegment:i) ?? "") as NSString
+            let color:NSColor = enabled ? (selected ? .white:.labelColor):.disabledControlTextColor
+            let style=NSMutableParagraphStyle();style.alignment = .center;style.lineBreakMode = .byTruncatingTail
+            var font=NSFont.systemFont(ofSize:12.5,weight:selected ? .semibold:.medium)
+            while font.pointSize>10.5 && text.size(withAttributes:[.font:font]).width>rect.width-6 {
+                font = .systemFont(ofSize:font.pointSize-0.5,weight:.medium)
+            }
+            let height=ceil(text.size(withAttributes:[.font:font]).height)
+            text.draw(in:NSRect(x:rect.minX+2,y:floor(rect.midY-height/2),width:rect.width-4,height:height+1),
+                      withAttributes:[.font:font,.foregroundColor:color,.paragraphStyle:style])
         }
     }
+    private var pressedSegment:Int? {didSet {needsDisplay=true}}
+    override func mouseDown(with event:NSEvent) {
+        guard trackingMode == .selectOne else { super.mouseDown(with:event); return }
+        pressedSegment = segment(at:convert(event.locationInWindow,from:nil))
+    }
+    override func mouseUp(with event:NSEvent) {
+        guard trackingMode == .selectOne else { super.mouseUp(with:event); return }
+        defer { pressedSegment = nil }
+        guard let index = pressedSegment,
+              segment(at:convert(event.locationInWindow,from:nil)) == index else { return }
+        selectedSegment = index
+        needsDisplay = true
+        sendAction(action,to:target)
+    }
+
+}
+
+
+// Shared pointer feedback without introducing a child over clickable controls.
+final class ClockRowHover:NSObject {
+    private weak var view:NSView?
+    private(set) var inside=false
+    func attach(_ row:NSView) {
+        guard view == nil else {return}
+        view=row
+        row.addTrackingArea(NSTrackingArea(rect:.zero,options:[.activeAlways,.inVisibleRect,.mouseEnteredAndExited],owner:self,userInfo:nil))
+    }
+    @objc(mouseEntered:) func mouseEntered(with event:NSEvent) {inside=true;view?.needsDisplay=true}
+    @objc(mouseExited:) func mouseExited(with event:NSEvent) {inside=false;view?.needsDisplay=true}
 }

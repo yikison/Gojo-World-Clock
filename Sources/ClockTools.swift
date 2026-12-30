@@ -117,9 +117,14 @@ enum ClockToolsTime {
 
 private final class ToolsSurface: NSView {
     var header:CGFloat=0
+    var referenceRow:NSRect?
     override func draw(_ dirtyRect:NSRect) {
+        if let referenceRow {
+            ClockGlass.accentInk.withAlphaComponent(ClockGlass.dark ? 0.14:0.08).setFill()
+            NSBezierPath(roundedRect:referenceRow,xRadius:7,yRadius:7).fill()
+        }
         guard header>0 else{return}
-        let tint=ClockGlass.dark ? NSColor(srgbRed:0.095,green:0.25,blue:0.33,alpha:1):NSColor(srgbRed:0.79,green:0.91,blue:1,alpha:1)
+        let tint=NSColor.controlBackgroundColor
         let opacity:CGFloat=ClockGlass.solid ? 1:0.87
         NSGradient(starting:tint.withAlphaComponent(opacity),ending:NSColor.windowBackgroundColor.withAlphaComponent(opacity))?.draw(in:bounds,angle:90)
         ClockGlass.lens(NSRect(x:8,y:6,width:bounds.width-16,height:header-14),radius:17)
@@ -139,7 +144,7 @@ private final class ToolsSurface: NSView {
         let field = NSTextField(labelWithString: text)
         field.font = digits ? .monospacedDigitSystemFont(ofSize: size, weight: bold ? .medium : .regular)
                             : .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
-        field.textColor = subtle ? .secondaryLabelColor : .labelColor
+        field.textColor = subtle ? ClockGlass.detailInk : .labelColor
         field.alignment = align
         field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
@@ -156,7 +161,7 @@ private final class ToolsSurface: NSView {
     @discardableResult func note(_ text: String, at y: CGFloat, size: CGFloat = 13, subtle: Bool = false) -> CGFloat {
         let field = NSTextField(wrappingLabelWithString: text)
         field.font = .systemFont(ofSize: size)
-        field.textColor = subtle ? .secondaryLabelColor : .labelColor
+        field.textColor = subtle ? ClockGlass.detailInk : .labelColor
         let h = ceil(field.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: bounds.width, height: 2000)).height) + 2
         put(field, 0, y, bounds.width, h)
         return y + h
@@ -293,7 +298,7 @@ final class ClockToolsController: NSViewController {
             slider.target = self
             slider.action = #selector(scrub)
             slider.setAccessibilityLabel(trTool("shift"))
-            slider.trackFillColor = .systemTeal
+            slider.trackFillColor = .controlAccentColor
             root.put(slider, 22, y, 311, 24)
             reset = GlassButton(title: trTool("now"), target: self, action: #selector(now))
             reset.isBordered=false;reset.font = .systemFont(ofSize:12,weight:.semibold)
@@ -410,7 +415,7 @@ final class ClockToolsController: NSViewController {
         let others = cities.filter { $0 != reference }
         if W.enabled("overlap") {
             let icon=NSImageView(image:NSImage(systemSymbolName:"person.2.fill",accessibilityDescription:nil)!)
-            icon.contentTintColor = .systemTeal
+            icon.contentTintColor = ClockGlass.accentInk
             body.put(icon,0,3,22,20)
             body.label(trTool("overlap"), 26, 4, 191, size: 13, bold: true)
             let menu = menu([-1] + others, selection: peer, label: "overlap", action: #selector(changePeer))
@@ -441,14 +446,18 @@ final class ClockToolsController: NSViewController {
             let hour = list.label("", timeX, y + 4, 129, size: 16, bold: true, align: .right, digits: true)
             let diff = offset ? list.label("", 334, y + 6, 87, align: .right, digits: true) : nil
             if current {
-                city.textColor = .systemTeal
-                hour.textColor = .systemTeal
+                list.referenceRow=NSRect(x:0,y:y,width:list.bounds.width,height:rowHeight-2)
+                city.textColor = ClockGlass.accentInk
+                hour.textColor = ClockGlass.accentInk
                 city.setAccessibilityHelp(trTool("reference"))
             }
             if j > 0 { list.line(y - 2) }
             rows.append((i, day, hour, diff))
         }
         list.setFrameSize(NSSize(width: list.bounds.width, height: rowHeight * CGFloat(order.count)))
+        if let row = order.firstIndex(of: reference) {
+            list.scrollToVisible(NSRect(x: 0, y: CGFloat(row) * rowHeight, width: list.bounds.width, height: rowHeight))
+        }
     }
 
     @objc private func changePeer(_ sender: NSPopUpButton) {
