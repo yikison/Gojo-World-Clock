@@ -80,11 +80,11 @@ float3 sydneyPass(float2 uv, float3 rgb, texture2d<float> fleet, constant Params
     float u=(fract(phase+(12.-start)/120.)*120.-12.)/duration;
     if(u<=-.13 || u>=1.39) return rgb;
     float2 pt=p.tile.xy/p.crop.zw;
-    float bottom=min(1.,p.crop.y+p.crop.w);
-    float depth=saturate((bottom-.635)/.365);
+    // The viewport can clip a crossing but must not move its keel.
+    float bottom=1.;
     float2 curve=sydneyTrack(path,u);
     float dir=fast ? -1.:1.;
-    float2 keel=float2(fast ? 1.-u:u,.635+depth*(curve.x-.635));
+    float2 keel=float2(fast ? 1.-u:u,curve.x);
     // Keep size tied to the photographed headland, including portrait crops.
     // Clear the right-hand wharf with the mast even in short panoramic strips.
     float size=min(.26*pt.y,.31*p.tile.y);
@@ -99,7 +99,7 @@ float3 sydneyPass(float2 uv, float3 rgb, texture2d<float> fleet, constant Params
     bool night=part==2., dusk=part==1., dawn=part==3.;
     float sea=.41+.58*wind;
     float shaft=tau*phase*(fast ? 41.:27.);
-    float slope=curve.y*depth*pt.y/pt.x;
+    float slope=curve.y*pt.y/pt.x;
     float pitch=(fast ? .027:.0)+sea*.013*sin(shaft+.8);
     float heave=.008*sea*sin(shaft);
     float2 model=float2(q.x*(1.+slope*slope),q.y-heave+q.x*(pitch-.15*slope));
@@ -113,7 +113,7 @@ float3 sydneyPass(float2 uv, float3 rgb, texture2d<float> fleet, constant Params
     float tail=-q.x-.36;
     if(tail>0.) {
         float history=sydneyTrack(path,u+dx).x;
-        float axis=q.y-(history-curve.x)*depth*pt.y/hull;
+        float axis=q.y-(history-curve.x)*pt.y/hull;
         float spread=.029+(fast ? .113:.077)*tail;
         float end=fast ? 2.72:1.94;
         if(tail<end && abs(axis)<spread+.15) {

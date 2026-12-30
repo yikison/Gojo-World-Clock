@@ -34,7 +34,7 @@ float3 wxLight(float2 uv,float3 rgb,constant Params &p,bool night,bool dark,floa
     float Y=dot(rgb,float3(.24,.64,.12));
     float lights=night ? max(smoothstep(.17,.49,Y),smoothstep(.016,.105,rgb.r-rgb.b)):
                  dark ? smoothstep(.35,.74,Y)*smoothstep(.48,.62,y):0.;
-    float sky=1.-smoothstep(.36,.695,y);
+    float sky=mix(1.-smoothstep(.31,.70,y),smoothstep(.0,1.,room),.12);
     float farPlane=1.-.91*smoothstep(.59,.905,y);
     float wet=smoothstep(.0,1.,rain);
     float overcast=saturate(max(cloud*.78,max(fog*.69,1.43*rain+.26*wet))+.16*storm);
@@ -88,17 +88,17 @@ float wxFlakes(float2 pt,float phase,float spacing,float speed,float seed,
     return active*(1.-smoothstep(.03,r,length(d)))*(.57+.43*jitter.y);
 }
 
-float3 wxParticles(float2 uv,float3 rgb,constant Params &p,bool night,bool dark) {
+float3 wxParticles(float2 tileUV,float3 rgb,constant Params &p,bool night,bool dark) {
+    float2 uv=p.crop.xy+tileUV*p.crop.zw;
     float rain=p.sz.x,snow=p.wx.z;
     if(max(rain,snow)<.001)return rgb;
     float time=p.clock.x,phase=time/120.,wind=p.sz.z,strength=max(p.sz.w,p.wx.w);
     float gust=.5+.32*sin(phase*tau*29.-uv.x*5.*wind)+.18*sin(phase*tau*47.+1.);
     float tilt=wind*(.64+strength*(.12+.23*gust));
-    float wet=smoothstep(.0,1.,rain);
-    float vapor=field(float2((uv.x-tilt*uv.y*.27)*17.-phase*(wind<0. ? -34.:34.),uv.y*2.),17.);
-    float canopy=smoothstep(.68,.88,uv.y);
     float zoom=clamp(sqrt(p.tile.x/(p.crop.z*400.)),.9,1.68);
-    float2 pt=(uv-.5)*p.tile.xy/zoom+float2(p.clock.y*17.,0.);
+    // Anchor the particle lattice to the full photographic crop. Sliding
+    // the viewport cannot move rain relative to a stationary shoreline.
+    float2 pt=(uv-.5)*p.tile.xy/(zoom*p.crop.zw)+float2(p.clock.y*17.,0.);
     if(snow>.001) {
         float flakes=.47*wxFlakes(pt,phase,10.,1.34,41.,tilt,snow,1.12);
         flakes+=.80*wxFlakes(pt,phase,19.,1.51,28.,tilt*1.12,snow,1.83);
@@ -106,6 +106,9 @@ float3 wxParticles(float2 uv,float3 rgb,constant Params &p,bool night,bool dark)
         rgb=mix(rgb,float3(.90,.95,1.),saturate(flakes)*smoothstep(0.,.2,snow)*(night ? .74:.92));
     }
     if(rain<=.001)return rgb;
+    float wet=smoothstep(.0,1.,rain);
+    float vapor=field(float2((uv.x-tilt*uv.y*.27)*17.-phase*(wind<0. ? -34.:34.),uv.y*2.),17.);
+    float canopy=smoothstep(.68,.88,uv.y);
     float flux=saturate(rain*(.78+.37*vapor)*mix(1.39,1.,smoothstep(.25,.85,rain)));
     float drops=.67*wxDrops(pt,time,float2(10.,30.),6.,17.,tilt*.93,flux,.79,5.7);
     drops+=wxDrops(pt,time,float2(19.,53.),7.,43.,tilt*1.11,flux*.82,1.04,11.6);

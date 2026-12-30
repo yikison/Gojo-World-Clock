@@ -43,8 +43,9 @@ float sydHull(float2 uv, constant Params &p, float phase, bool fast, bool night,
                 night ? float4(.758,.756,.812,.799):float4(.751,.749,.847,.824);
     float curve=sydneyTrack(path,u).x;
     float2 pt=p.tile.xy/p.crop.zw;
-    float bottom=min(1.,p.crop.y+p.crop.w);
-    float keel=.635+saturate((bottom-.635)/.365)*(curve-.635);
+    // The viewport can clip a crossing but must not move its keel.
+    float bottom=1.;
+    float keel=curve;
     float width=(fast ? .56:1.)*min(.26*pt.y,.31*p.tile.y)*
                 clamp(1.+2.12*(curve-(fast ? .872:.80)),.82,1.15);
     width=min(width,min(((keel-.635)*pt.y-1.)/.425,((bottom-keel)*pt.y-1.)/.25));
