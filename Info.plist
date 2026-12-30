@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>巴西桌面时钟</string>
+	<string>Gojo World Clock</string>
 	<key>CFBundleExecutable</key>
 	<string>BrazilClock</string>
 	<key>CFBundleIconFile</key>
@@ -11,13 +11,13 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.brazil.desktop-clock</string>
 	<key>CFBundleName</key>
-	<string>巴西桌面时钟</string>
+	<string>Gojo World Clock</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>4.1.0</string>
+	<string>4.2.5</string>
 	<key>CFBundleVersion</key>
-	<string>68</string>
+	<string>78</string>
 	<key>ClockEdition</key>
 	<string>enhanced</string>
 	<key>LSMinimumSystemVersion</key>
