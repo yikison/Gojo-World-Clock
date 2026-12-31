@@ -44,6 +44,10 @@ def assets(image, mount, res):
     if not metal or not (res / "Cinema/Fleet.png").exists():
         raise SystemExit("Incomplete Metal sources or assets")
     passes.write_text(metal)
+    shutil.copyfile("WorldUI.json", res / "WorldUI.json")
+    iconset = mount.parent / "World.iconset"
+    run("swift", "WorldIcon.swift", iconset)
+    run("iconutil", "-c", "icns", iconset, "-o", res / "AppIcon.icns")
     log = res / "更新日志.txt"
     log.write_text("Gojo World Clock · 更新日志\n\n" + Path("CHANGELOG.md").read_text().replace("## ", ""))
 
@@ -67,7 +71,7 @@ def build(tmp, args):
     run("codesign", "--verify", "--deep", "--strict", app)
     (stage / "Applications").symlink_to("/Applications")
     run("hdiutil", "create", "-fs", "HFS+", "-format", "UDZO", "-volname", "Gojo World Clock",
-        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.5-arm64.dmg")
+        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.8-arm64.dmg")
 
 
 if __name__ == "__main__":

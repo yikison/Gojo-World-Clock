@@ -61,6 +61,10 @@ struct SignedRelease {
     }
 }
 
+enum UpdateState {
+    case idle, checking, current(String), available(String, String), downloading, ready, failed(String)
+}
+
 @MainActor final class AppUpdater: NSObject {
     static let shared = AppUpdater()
     private let defaults = UserDefaults.standard
@@ -73,7 +77,21 @@ struct SignedRelease {
     private var timer: Timer?
     private var recovery: Task<Void, Never>?
     private var lastAttempt = Date.distantPast
-    private var automatic: Bool { !defaults.bool(forKey: "disableUpdateCheck") }
+    var onChange: ((UpdateState) -> Void)?
+    private(set) var state: UpdateState = .idle { didSet { onChange?(state) } }
+    private var release: SignedRelease?
+    private var usedCache = false
+    private var progress: NSAlert?
+    var automatic: Bool {
+        get { !defaults.bool(forKey: "disableUpdateCheck") }
+        set {
+            guard newValue != automatic else { return }
+            defaults.set(!newValue, forKey: "disableUpdateCheck")
+            recovery?.cancel()
+            if newValue { run() }
+            else if !manual { cancel() }
+        }
+    }
 
     func start() {
         guard timer == nil else { return }
@@ -108,68 +126,176 @@ struct SignedRelease {
 
     func check() { run(manually: true) }
 
-    private func fetch(_ url: URL) async throws -> Data {
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    @objc func cancel() {
+        guard let job else { return }
+        job.cancel()
+        self.job = nil
+        progress?.window.orderOut(nil)
+        progress = nil
+        state = .idle
+    }
+
+    private static func fetch(_ url: URL, session: URLSession) async throws -> Data {
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 512 * 1024
+        else { throw URLError(.badServerResponse) }
         return data
+    }
+
+    // Only race small metadata. The API tag is a routing hint, never a version decision.
+    private static func latest(_ session: URLSession) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data?.self) { group in
+            for useAPI in [false, true] {
+                group.addTask {
+                    do {
+                        var path = "latest/download/update.txt"
+                        var tag: String?
+                        if useAPI {
+                            struct Metadata: Decodable { let tag_name: String }
+                            let url = URL(string: "https://api.github.com/repos/yikison/Gojo-World-Clock/releases/latest")!
+                            let api = try await fetch(url, session: session)
+                            let name = try JSONDecoder().decode(Metadata.self, from: api).tag_name
+                            guard name.wholeMatch(of: #/v[0-9]+\.[0-9]+\.[0-9]+/#) != nil else { return nil }
+                            tag = name
+                            path = "download/" + name + "/update.txt"
+                        }
+                        try Task.checkCancellation()
+                        let data = try await fetch(URL(string: SignedRelease.base + path)!, session: session)
+                        let signed = try SignedRelease(data)
+                        guard tag == nil || tag == "v" + signed.version else { return nil }
+                        return data
+                    } catch { return nil }
+                }
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 12_000_000_000)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            for _ in 0..<2 {
+                if let result = try await group.next() ?? nil { return result }
+            }
+            throw URLError(.badServerResponse)
+        }
     }
 
     private func run(manually: Bool = false) {
         guard manually || (automatic && online != false) else { return }
-        if manually { manual = true }
-        guard job == nil else { return }
+        if !manually, case .ready = state { return }
+        if job != nil {
+            if manually { manual = true; usedCache = true }
+            return
+        }
+        manual = manually
         recovery?.cancel()
         lastAttempt = Date()
+        release = nil
+        let age = lastAttempt.timeIntervalSince1970 - defaults.double(forKey: "verifiedUpdateTime")
+        let cached = manually && !usedCache && (0..<300).contains(age) ? defaults.data(forKey: "verifiedUpdate") : nil
+        usedCache = manually
         job = Task {
-            defer { job = nil; manual = false }
             do {
-                let url = URL(string:SignedRelease.base+"latest/download/update.txt")!
-                let release = try SignedRelease(await fetch(url))
-                guard let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let number = Int(current) else { throw URLError(.badURL) }
-                guard release.build > number else {
-                    if manual { _ = ask("已是最新版本","当前构建 " + current) }
+                try Task.checkCancellation()
+                let latest: SignedRelease
+                if let cached, let signed = try? SignedRelease(cached) {
+                    latest = signed
+                } else {
+                    let data = try await Self.latest(session)
+                    try Task.checkCancellation()
+                    latest = try SignedRelease(data)
+                    defaults.set(data, forKey: "verifiedUpdate")
+                    defaults.set(Date().timeIntervalSince1970, forKey: "verifiedUpdateTime")
+                }
+                try Task.checkCancellation()
+                guard let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+                      let number = Int(current) else { throw URLError(.badURL) }
+                let suite = Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Helpers"
+                guard latest.build > number else {
+                    job = nil
+                    state = .current(latest.build < number
+                        ? (suite ? "套件版本" : "本机版本") + "高于公开版 " + latest.version
+                        : "已是最新版本")
                     return
                 }
-                let lastPrompt = defaults.double(forKey: "lastUpdatePrompt")
-                let elapsed = Date().timeIntervalSince1970 - lastPrompt
-                if !manual, defaults.integer(forKey: "promptedBuild") == release.build,
-                   (0..<86400).contains(elapsed) { return }
-                var detail = "下载并验证后打开磁盘映像，请将应用拖入 Applications。"
-                if let raw = try? await fetch(release.downloadURL("notes.txt")),
-                   let notes = try? release.notes(raw) {
-                    detail = notes.changes.map { "• " + $0 }.joined(separator: "\n") + "\n\n" + detail
+                let notes: SignedRelease.Notes
+                if let raw = defaults.data(forKey: "verifiedNotes"), let value = try? latest.notes(raw) {
+                    notes = value
+                } else {
+                    let raw = try await Self.fetch(latest.downloadURL("notes.txt"), session: session)
+                    try Task.checkCancellation()
+                    notes = try latest.notes(raw)
+                    defaults.set(raw, forKey: "verifiedNotes")
                 }
-                defaults.set(release.build, forKey: "promptedBuild")
+                let suffix = suite
+                    ? "这是独立版，不会替换桌面组件中的时钟。请勿同时运行两个版本。"
+                    : "下载后退出旧版，将新版本拖入「应用程序」替换。"
+                let detail = notes.changes.map { "• " + $0 }.joined(separator: "\n") + "\n\n" + suffix
+                let prompt = !manual && onChange == nil
+                release = latest
+                job = nil
+                state = .available(latest.version, detail)
+                guard prompt else { return }
+                let elapsed = Date().timeIntervalSince1970 - defaults.double(forKey: "lastUpdatePrompt")
+                if defaults.integer(forKey: "promptedBuild") == latest.build, (0..<86400).contains(elapsed) { return }
+                defaults.set(latest.build, forKey: "promptedBuild")
                 defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdatePrompt")
-                guard ask("发现新版本 " + release.version, detail, download: true) else { return }
-                manual = true
-                let remote = release.downloadURL(release.asset)
-                let transfer = Task { try await session.download(from:remote) }
-                let panel = NSAlert()
-                panel.messageText = "正在下载并验证 " + release.version
-                panel.addButton(withTitle:"取消")
-                panel.buttons[0].target = self
-                panel.buttons[0].action = #selector(cancel)
-                panel.window.center()
-                panel.window.makeKeyAndOrderFront(nil)
-                defer { panel.window.orderOut(nil) }
-                let (temp,result) = try await withTaskCancellationHandler(operation:{ try await transfer.value },onCancel:{ transfer.cancel() })
-                guard (result as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                try await Task.detached { try release.verify(temp) }.value
-                try Task.checkCancellation()
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-                let file = dir.appendingPathComponent(release.asset)
-                try FileManager.default.moveItem(at:temp,to:file)
-                guard NSWorkspace.shared.open(file) else { throw URLError(.cannotOpenFile) }
+                if ask("发现新版本 " + latest.version, detail, download: true) { download(showProgress: true) }
             } catch {
-                if manual && !Task.isCancelled { _ = ask("更新未完成","请检查网络后重试。无法通过验证的安装包不会打开。") }
+                guard !Task.isCancelled else { return }
+                job = nil
+                state = .failed("无法获取或验证更新信息，请检查网络后重试。")
             }
         }
+        state = .checking
     }
 
-    @objc private func cancel() { job?.cancel() }
+    func download() { download(showProgress: false) }
+
+    private func download(showProgress: Bool) {
+        guard job == nil, let release else { return }
+        manual = true
+        if showProgress {
+            let panel = NSAlert()
+            panel.messageText = "正在下载并验证 " + release.version
+            panel.addButton(withTitle: "取消")
+            panel.buttons[0].target = self
+            panel.buttons[0].action = #selector(cancel)
+            panel.window.center()
+            panel.window.makeKeyAndOrderFront(nil)
+            progress = panel
+        }
+        job = Task {
+            let manager = FileManager.default
+            let dir = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let file = dir.appendingPathComponent(release.asset)
+            do {
+                let (temp, response) = try await session.download(from: release.downloadURL(release.asset))
+                try Task.checkCancellation()
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                try manager.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                try manager.moveItem(at: temp, to: file)
+                try await Task.detached { try release.verify(file) }.value
+                try Task.checkCancellation()
+                guard NSWorkspace.shared.open(file) else { throw URLError(.cannotOpenFile) }
+                finishDownload(.ready)
+            } catch {
+                try? manager.removeItem(at: dir)
+                guard !Task.isCancelled else { return }
+                let message = "下载或验证失败，未打开安装包。请检查网络后重试。"
+                finishDownload(.failed(message))
+                if showProgress && onChange == nil { _ = ask("更新未完成", message) }
+            }
+        }
+        state = .downloading
+    }
+
+    private func finishDownload(_ result: UpdateState) {
+        progress?.window.orderOut(nil)
+        progress = nil
+        job = nil
+        state = result
+    }
 
     private func ask(_ title:String,_ detail:String,download:Bool = false) -> Bool {
         let alert = NSAlert()
