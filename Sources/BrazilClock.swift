@@ -1270,7 +1270,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.title=W.t("世界时钟")
         clock.setAccessibilityHelp(W.t("每分钟更新，拖动可移动时钟。"))
         locationsButton?.setAccessibilityLabel(W.t("选择时区"));locationsButton?.toolTip=W.t("搜索、重命名与排序城市")
-        closeButton?.setAccessibilityLabel(W.t("关闭"))
+        closeButton?.setAccessibilityLabel(W.t("关闭"));closeButton?.toolTip=W.t("关闭")
         resizeHandle?.setAccessibilityLabel(W.t("拖动右下角调整大小"))
         layoutButton?.toolTip=W.t("桌面布局")+" · "+clock.design.style.title
         layoutButton?.setAccessibilityLabel(W.t("桌面布局"))
@@ -1398,6 +1398,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let hit=NSButton(frame:.zero);hit.title="";hit.isBordered=false;hit.tag=index
             hit.target=self;hit.action = #selector(showHolidayInfo(_:));root.addSubview(hit);holidayButtons.append(hit)
         }
+        root.addSubview(root.toolbarPlate)
         let close = GlassButton(frame: NSRect(x: size.width-25, y: size.height-25, width: 18, height: 18))
         close.onPhoto=true;close.imagePosition = .imageOnly
         close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭巴西时钟")
@@ -1706,10 +1707,6 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @MainActor @objc func checkForUpdates() {
         showClockAbout()
         AppUpdater.shared.check()
-    }
-    @objc func showReleaseNotes() {
-        guard let url = Bundle.main.url(forResource: "更新日志", withExtension: "txt") else { return }
-        NSWorkspace.shared.open(url)
     }
     @objc func resetSize() {resize(to:336,anchor:panel.frame)}
     @objc func useColorStyle() { settings.set("color",forKey:"backgroundStyle");clock.photoStyle=false;clock.prunePhotos();clock.needsDisplay=true;refreshMotion() }

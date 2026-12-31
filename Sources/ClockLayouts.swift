@@ -151,6 +151,7 @@ extension ClockController {
 // Track the panel instead of each card, so the controls don't flicker when
 // the pointer crosses a label or the animation surface.
 final class ClockPanelContent:NSView {
+    let toolbarPlate=PhotoToolbar()
     weak var owner:ClockController?
     private var area:NSTrackingArea?
     private var hovering=false
@@ -170,6 +171,9 @@ final class ClockPanelContent:NSView {
         guard let owner,let view=owner.clock else{return}
         let classic=view.design.style == .classic
         let show=classic || hovering || window?.isKeyWindow==true || NSWorkspace.shared.isVoiceOverEnabled
+        let width:CGFloat=classic ? 56:82
+        toolbarPlate.frame=NSRect(x:bounds.width-12-width,y:bounds.height-38,width:width,height:24)
+        toolbarPlate.isHidden = !show
         owner.locationsButton?.isHidden = !show
         owner.layoutButton?.isHidden = !show || classic
         owner.closeButton?.isHidden = !show

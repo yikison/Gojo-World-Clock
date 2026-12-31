@@ -41,6 +41,18 @@ class GlassPlate:NSView {
     override func draw(_ dirtyRect:NSRect){ ClockGlass.lens(bounds,radius:radius,tint:tint) }
 }
 
+final class PhotoToolbar:NSView {
+    override func hitTest(_ point:NSPoint)->NSView? { nil }
+    override func draw(_ dirtyRect:NSRect) {
+        let shape=NSBezierPath(roundedRect:bounds,xRadius:12,yRadius:12)
+        let opaque=ClockGlass.solid || ClockGlass.contrast
+        NSColor(srgbRed:0.045,green:0.077,blue:0.125,alpha:opaque ? 1:0.62).setFill()
+        shape.fill()
+        NSColor.white.withAlphaComponent(ClockGlass.contrast ? 0.7:0.26).setFill()
+        NSRect(x:bounds.width-29,y:6,width:0.5,height:12).fill()
+    }
+}
+
 class GlassButton:NSButton {
     var accent:NSColor?
     var prominent=false
@@ -63,15 +75,20 @@ class GlassButton:NSButton {
         let r=bounds.insetBy(dx:down && !ClockGlass.still ? 1.5:0,dy:down && !ClockGlass.still ? 1.5:0)
         let filled=(prominent || selected) && isEnabled
         let color=filled || onPhoto ? NSColor.white : ClockGlass.ink
-        if quiet && !onPhoto {
+        if onPhoto {
+            if hot || down {
+                NSColor.white.withAlphaComponent(down ? 0.30:0.15).setFill()
+                NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:2),xRadius:10,yRadius:10).fill()
+            }
+        } else if quiet {
             if filled || hot || down {
                 let tint = filled ? ClockGlass.selectionFill : NSColor.labelColor.withAlphaComponent(down ? 0.16 : 0.075)
                 tint.setFill()
                 NSBezierPath(roundedRect:r.insetBy(dx:1,dy:2),xRadius:9,yRadius:9).fill()
             }
         } else if filled || !quiet || hot || down {
-            let tint:NSColor? = filled ? ClockGlass.ocean : (onPhoto ? NSColor(white:0.06,alpha:ClockGlass.solid ? 1:0.60):nil)
-            ClockGlass.lens(r,radius:r.height/2,tint:tint,active:filled || onPhoto)
+            let tint:NSColor? = filled ? ClockGlass.ocean : nil
+            ClockGlass.lens(r,radius:r.height/2,tint:tint,active:filled)
             if hot || down {
                 (down ? NSColor.black:NSColor.systemBlue).withAlphaComponent(down ? 0.20:0.14).setFill()
                 NSBezierPath(roundedRect:r,xRadius:r.height/2,yRadius:r.height/2).fill()
@@ -93,7 +110,7 @@ class GlassButton:NSButton {
         let x=r.midX-(width+iconSpace)/2
         if let icon {
             let fg=filled || onPhoto ? color:(accent ?? contentTintColor ?? ClockGlass.blue)
-            let config=NSImage.SymbolConfiguration(pointSize:onPhoto ? 11.5:13,weight:.semibold).applying(.init(paletteColors:[fg]))
+            let config=NSImage.SymbolConfiguration(pointSize:onPhoto ? 11:13,weight:onPhoto ? .medium:.semibold).applying(.init(paletteColors:[fg]))
             let img=icon.withSymbolConfiguration(config) ?? icon
             let scale=min(1,18/max(img.size.width,img.size.height))
             let w=img.size.width*scale,h=img.size.height*scale

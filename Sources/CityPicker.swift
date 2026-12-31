@@ -264,6 +264,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let keys=savedGroups[item.title] else{return}
         let order=keys.compactMap{photoRegionKeys.firstIndex(of:$0)}
         guard !order.isEmpty else{return}
+        closeSheet()
         owner.setLocations(Set(order))
         let manual = owner.settings.bool(forKey:"world.manual."+item.title)
         // Automatic groups sort by local time. Preserve the user's independent manual order.
@@ -291,13 +292,15 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         search.selectText(nil)
     }
 
+    private func suspendGroupEditing() {
+        guard !groupName.isHidden else { return }
+        let draft = groupName.stringValue
+        cancelGroup()
+        groupName.stringValue = draft
+    }
     func windowWillClose(_ notification:Notification) {
         closeSheet()
-        if !groupName.isHidden {
-            let draft = groupName.stringValue
-            cancelGroup()
-            groupName.stringValue = draft
-        }
+        suspendGroupEditing()
         clock.thumbnails.removeAll()
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { sender.makeFirstResponder(nil) }
@@ -327,7 +330,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         cardsButton.toolTip=W.t("卡片语言")
         tool.isHidden = !W.hasTools
         groups.isHidden = !W.enabled("groups");stars.isHidden=groups.isHidden
-        if groups.isHidden {favoritesOnly=false;cancelGroup()}
+        if groups.isHidden {favoritesOnly=false;suspendGroupEditing()}
         #if BASIC
         more.isHidden=true
         #endif
@@ -383,8 +386,8 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         item.tag = pacific.state == .on ? 1 : 0
         owner.changePacific(item)
     }
-    @objc func all() { owner.selectAllLocations() }
-    @objc func reset() { owner.resetLocations() }
+    @objc func all() { closeSheet(); owner.selectAllLocations() }
+    @objc func reset() { closeSheet(); owner.resetLocations() }
     @objc func toggle(_ sender:NSButton) { toggleIndex(sender.tag) }
     private func toggleIndex(_ index:Int) {
         var indices = clock.selectedLocations

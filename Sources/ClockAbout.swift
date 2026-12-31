@@ -71,7 +71,10 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         }
     }
 
-    private weak var owner:ClockController?
+    private let fullLog:String
+    private var readingHistory=false
+    private let history=NSButton()
+    private var updateControls=[NSView]()
     private let updater=AppUpdater.shared
     private let versionField=NSTextField(labelWithString:"")
     private let automatic=NSSwitch()
@@ -88,9 +91,9 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
     private var releaseTitle:String?
 
     init(_ owner:ClockController) {
-        self.owner=owner
         let text=Bundle.main.url(forResource:"更新日志",withExtension:"txt").flatMap { try? String(contentsOf:$0,encoding:.utf8) }
-        installedNotes=Self.latest(text ?? "")
+        fullLog=text ?? ""
+        installedNotes=Self.latest(fullLog)
         let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? ""
         buildLabel=Self.version + (build.isEmpty ? "" : " (\(build))")
         super.init(contentRect:NSRect(x:0,y:0,width:480,height:416),styleMask:[.titled,.closable,.nonactivatingPanel],backing:.buffered,defer:true)
@@ -154,7 +157,11 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
 
         heading.font = .systemFont(ofSize:14,weight:.semibold)
         put(heading,24,170,280,22)
-        let history=NSButton(title:Self.labels.history,target:self,action:#selector(historyTapped))
+        updateControls=[group,divider,symbol,spinner,status,actionButton,label,automatic]
+        history.target=self
+        history.action = #selector(historyTapped)
+        history.title=Self.labels.history
+        history.isHidden=fullLog.isEmpty
         history.isBordered=false
         history.contentTintColor = .linkColor
         let length=history.fittingSize.width+8
@@ -218,15 +225,25 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         status.toolTip=message
 
         switch state {
-        case .available, .downloading, .ready: break
+        case .available: break
+        case .downloading, .ready:
+            if let info=updater.downloadNotes {
+                releaseTitle=info.version
+                releaseNotes=info.detail
+            }
         default: releaseTitle=nil; releaseNotes=nil
         }
-        heading.stringValue=Self.labels.changes + (releaseTitle.map { " · "+$0 } ?? "")
-        let body=releaseNotes ?? installedNotes
+        if readingHistory {
+            spinner.stopAnimation(nil)
+            updateControls.forEach { $0.isHidden=true }
+            versionField.isHidden=false
+        }
+        heading.stringValue=readingHistory ? Self.labels.history : Self.labels.changes + (releaseTitle.map { " · "+$0 } ?? "")
+        let body=readingHistory ? fullLog : (releaseNotes ?? installedNotes)
         if notes.stringValue != body {
             notes.stringValue=body
             let width=scroll.bounds.width-16
-            let height=ceil(notes.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:width,height:10000)).height)+4
+            let height=ceil(notes.cell!.cellSize(forBounds:NSRect(x:0,y:0,width:width,height:100000)).height)+4
             notes.frame=NSRect(x:0,y:0,width:width,height:height)
             scroll.contentView.scroll(to:NSPoint(x:0,y:notes.isFlipped ? 0 : max(0,height-scroll.contentSize.height)))
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -238,12 +255,24 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         Self.current=nil
         if case .checking=updater.state { updater.cancel() }
     }
-    override func cancelOperation(_ sender:Any?) { dismissAbout() }
+    override func cancelOperation(_ sender:Any?) { if readingHistory { setHistory(false) } else { dismissAbout() } }
     @objc private func dismissAbout() {
         detach()
         if let parent=sheetParent { parent.endSheet(self) } else { close() }
     }
-    @objc private func historyTapped() { owner?.showReleaseNotes() }
+    fileprivate func setHistory(_ show:Bool) {
+        guard show != readingHistory, !fullLog.isEmpty else { return }
+        readingHistory=show
+        updateControls.forEach { $0.isHidden=show }
+        history.title=show ? Self.labels.changes : Self.labels.history
+        let length=history.fittingSize.width+8
+        let extra:CGFloat=show ? 124 : 0
+        history.frame=NSRect(x:460-length,y:168+extra,width:length,height:28)
+        heading.frame=NSRect(x:24,y:170+extra,width:history.frame.minX-32,height:22)
+        scroll.frame=NSRect(x:24,y:68,width:432,height:98+extra)
+        render(updater.state)
+    }
+    @objc private func historyTapped() { setHistory(!readingHistory) }
     @objc private func changeAutomatic() {
         updater.automatic=automatic.state == .on
         automatic.state=updater.automatic ? .on : .off
@@ -258,9 +287,14 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
 }
 
 extension ClockController {
+    @objc func showReleaseNotes() {
+        showClockAbout()
+        ClockAbout.current?.setHistory(true)
+    }
     @objc func showClockAbout() {
         if let visible=ClockAbout.current {
-            visible.orderFront(nil)
+            visible.setHistory(false)
+            visible.makeKeyAndOrderFront(nil)
             return
         }
         let about=ClockAbout(self)
