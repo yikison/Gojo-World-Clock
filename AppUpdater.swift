@@ -79,7 +79,12 @@ enum UpdateState {
     private var lastAttempt = Date.distantPast
     var onChange: ((UpdateState) -> Void)?
     private(set) var state: UpdateState = .idle { didSet { onChange?(state) } }
-    private var release: SignedRelease?
+    private var offer: (release: SignedRelease, detail: String)?
+    private var prompting = false
+    var downloadNotes: (version:String, detail:String)? {
+        offer.map { ($0.release.version, $0.detail) }
+    }
+    private var readyAt = Date.distantPast
     private var usedCache = false
     private var progress: NSAlert?
     var automatic: Bool {
@@ -132,7 +137,11 @@ enum UpdateState {
         self.job = nil
         progress?.window.orderOut(nil)
         progress = nil
-        state = .idle
+        if case .downloading = state, let offer {
+            state = .available(offer.release.version, offer.detail)
+        } else {
+            state = .idle
+        }
     }
 
     private static func fetch(_ url: URL, session: URLSession) async throws -> Data {
@@ -182,7 +191,11 @@ enum UpdateState {
 
     private func run(manually: Bool = false) {
         guard manually || (automatic && online != false) else { return }
-        if !manually, case .ready = state { return }
+        guard !prompting else { return }
+        if !manually {
+            if case .ready = state, Date().timeIntervalSince(readyAt) < 6 * 3600 { return }
+            if case .available = state, onChange != nil { return }
+        }
         if job != nil {
             if manually { manual = true; usedCache = true }
             return
@@ -190,7 +203,7 @@ enum UpdateState {
         manual = manually
         recovery?.cancel()
         lastAttempt = Date()
-        release = nil
+        offer = nil
         let age = lastAttempt.timeIntervalSince1970 - defaults.double(forKey: "verifiedUpdateTime")
         let cached = manually && !usedCache && (0..<300).contains(age) ? defaults.data(forKey: "verifiedUpdate") : nil
         usedCache = manually
@@ -232,7 +245,7 @@ enum UpdateState {
                     : "下载后退出旧版，将新版本拖入「应用程序」替换。"
                 let detail = notes.changes.map { "• " + $0 }.joined(separator: "\n") + "\n\n" + suffix
                 let prompt = !manual && onChange == nil
-                release = latest
+                offer = (latest, detail)
                 job = nil
                 state = .available(latest.version, detail)
                 guard prompt else { return }
@@ -240,10 +253,14 @@ enum UpdateState {
                 if defaults.integer(forKey: "promptedBuild") == latest.build, (0..<86400).contains(elapsed) { return }
                 defaults.set(latest.build, forKey: "promptedBuild")
                 defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdatePrompt")
-                if ask("发现新版本 " + latest.version, detail, download: true) { download(showProgress: true) }
+                prompting = true
+                let accepted = ask("发现新版本 " + latest.version, detail, download: true)
+                prompting = false
+                if accepted { download(showProgress: true) }
             } catch {
                 guard !Task.isCancelled else { return }
                 job = nil
+                usedCache = true
                 state = .failed("无法获取或验证更新信息，请检查网络后重试。")
             }
         }
@@ -253,7 +270,8 @@ enum UpdateState {
     func download() { download(showProgress: false) }
 
     private func download(showProgress: Bool) {
-        guard job == nil, let release else { return }
+        guard job == nil, !prompting, case .available = state, let release = offer?.release else { return }
+        recovery?.cancel()
         manual = true
         if showProgress {
             let panel = NSAlert()
@@ -270,6 +288,7 @@ enum UpdateState {
             let dir = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let file = dir.appendingPathComponent(release.asset)
             do {
+                try Task.checkCancellation()
                 let (temp, response) = try await session.download(from: release.downloadURL(release.asset))
                 try Task.checkCancellation()
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -278,6 +297,7 @@ enum UpdateState {
                 try await Task.detached { try release.verify(file) }.value
                 try Task.checkCancellation()
                 guard NSWorkspace.shared.open(file) else { throw URLError(.cannotOpenFile) }
+                readyAt = Date()
                 finishDownload(.ready)
             } catch {
                 try? manager.removeItem(at: dir)
