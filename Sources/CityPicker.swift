@@ -66,6 +66,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     let sort = GlassSegments(labels:["当地时间 ↑","手动拖动"], trackingMode:.selectOne, target:nil, action:nil)
     let count = NSTextField(labelWithString:"")
     let results = NSTextField(labelWithString:"")
+    let aboutButton = GlassButton()
     let pacific = NSButton(checkboxWithTitle:"旧金山跟随加州夏令时",target:nil,action:nil)
     private var matches = [Int](), selected = [Int]()
     private let dragType = NSPasteboard.PasteboardType("local.brazil.clock.city")
@@ -166,7 +167,11 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         button(resetButton,"arrow.counterclockwise",#selector(reset),10+width*0.42,8,width*0.60)
         pacific.target=self;pacific.action = #selector(mode)
         pacific.font = .systemFont(ofSize:12)
-        put(pacific,right,13,detail-105,24)
+        put(pacific,right,13,detail-201,24)
+        button(aboutButton,"info.circle",#selector(ClockController.showClockAbout),w-204,8,96)
+        aboutButton.target=owner
+        aboutButton.quiet=false
+        aboutButton.title=ClockAbout.version
         button(done,"",#selector(finish),w-108,8,96)
         done.image=nil;done.imagePosition = .noImage
         put(groupName,16,12,width-155,25)
@@ -336,8 +341,10 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         hint.stringValue=W.t("点击名称可改名，清空恢复原名")
         sort.setLabel(W.t("当地时间")+" ↑",forSegment:0)
         sort.setLabel(W.t("手动拖动"),forSegment:1)
-        selectAll.title=W.t("全选");resetButton.title=W.t("恢复默认四地")
+        selectAll.title=W.t("全选");resetButton.title=W.t("恢复默认六地")
         pacific.title=W.t("旧金山跟随加州夏令时")
+        aboutButton.toolTip=ClockAbout.menuTitle
+        aboutButton.setAccessibilityLabel(ClockAbout.menuTitle)
         done.title=W.t("完成")
         for b in [interfaceButton,cardsButton,groups,tool,selectAll,resetButton,pacific,done] {
             var size:CGFloat=12

@@ -139,7 +139,7 @@ var locations = [
 ] + clockCities.dropFirst(legacyKeys.count).map {
     ClockLocation(title:$0.label + "时间", zone:TimeZone(identifier:$0.zone)!, latitude:$0.lat, longitude:$0.lon)
 }
-let defaultClockLocations: Set<Int> = [0, 1, 3, 4]
+let defaultClockLocations: Set<Int> = [0, 1, 3, 4, 6, 7]
 let clockLocationSettingsKey = "visibleClockLocations"
 
 func savedClockLocations(in settings: UserDefaults) -> Set<Int> {
@@ -1352,7 +1352,13 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if NSRunningApplication.runningApplications(withBundleIdentifier: "local.brazil.desktop-clock").count > 1 { NSApp.terminate(nil); return }
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), args.count > i+1 { snapshotPath = args[i+1] }
+        #if !WIDGET_CHECKS && !BASIC
         if snapshotPath == nil { AppUpdater.shared.start() }
+        #endif
+        if snapshotPath == nil && settings.object(forKey:pacificModeKey) == nil &&
+            settings.object(forKey:clockLocationSettingsKey) == nil && settings.object(forKey:"x") == nil {
+            settings.set(true,forKey:pacificModeKey)
+        }
         locations[4] = pacificLocation(automatic:settings.bool(forKey:pacificModeKey))
         let selected = savedClockLocations(in: settings)
         let savedOrigin = NSPoint(x:settings.double(forKey:"x"),y:settings.double(forKey:"y"))
@@ -1579,7 +1585,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let selected = clock.selectedLocations
         let all = NSMenuItem(title:W.t("全选"),action:#selector(selectAllLocations),keyEquivalent:"")
         all.target=self; all.isEnabled = selected.count < locations.count; menu.addItem(all)
-        let reset = NSMenuItem(title:W.t("恢复默认四地"),action:#selector(resetLocations),keyEquivalent:"")
+        let reset = NSMenuItem(title:W.t("恢复默认六地"),action:#selector(resetLocations),keyEquivalent:"")
         reset.target=self; reset.isEnabled = selected != defaultClockLocations; menu.addItem(reset)
         menu.addItem(.separator())
         for index in Places.ordered(W.ui) {
@@ -1645,6 +1651,15 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func menu() -> NSMenu {
         let menu = NSMenu()
+        let about = NSMenuItem(title: ClockAbout.menuTitle, action: #selector(showClockAbout), keyEquivalent: "")
+        about.target = self
+        about.image = NSImage(systemSymbolName:"info.circle",accessibilityDescription:nil)
+        menu.addItem(about)
+        let updates = NSMenuItem(title: ClockAbout.checkTitle, action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        updates.image = NSImage(systemSymbolName:"arrow.triangle.2.circlepath",accessibilityDescription:nil)
+        menu.addItem(updates)
+        menu.addItem(.separator())
         let picker = NSMenuItem(title: W.t("选择时区"), action: nil, keyEquivalent: "")
         picker.submenu = locationsMenu(); menu.addItem(picker); menu.addItem(.separator())
         func add(_ title: String, action: Selector, checked: Bool? = nil) {
@@ -1676,7 +1691,6 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #if !BASIC
         add("城市摄影与许可", action: #selector(photoCredits))
         #endif
-        add("检查更新…", action: #selector(checkForUpdates))
         add("更新日志", action: #selector(showReleaseNotes))
         add("恢复默认大小", action: #selector(resetSize))
         add("恢复默认位置", action: #selector(resetPosition)); menu.addItem(.separator()); add("退出世界时钟", action: #selector(quit))
@@ -1689,7 +1703,10 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func photoCredits() {
         if let url=Bundle.main.url(forResource:"城市摄影与许可",withExtension:"txt") { NSWorkspace.shared.open(url) }
     }
-    @MainActor @objc func checkForUpdates() { AppUpdater.shared.check() }
+    @MainActor @objc func checkForUpdates() {
+        showClockAbout()
+        AppUpdater.shared.check()
+    }
     @objc func showReleaseNotes() {
         guard let url = Bundle.main.url(forResource: "更新日志", withExtension: "txt") else { return }
         NSWorkspace.shared.open(url)
