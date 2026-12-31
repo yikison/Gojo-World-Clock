@@ -1274,10 +1274,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         resizeHandle?.setAccessibilityLabel(W.t("拖动右下角调整大小"))
         layoutButton?.toolTip=W.t("桌面布局")+" · "+clock.design.style.title
         layoutButton?.setAccessibilityLabel(W.t("桌面布局"))
-        layoutButton?.frame=NSRect(x:root.bounds.width-92,y:root.bounds.height-38,width:24,height:24)
         (root as? ClockPanelContent)?.refreshControls()
-        closeButton?.frame=NSRect(x:root.bounds.width-38,y:root.bounds.height-38,width:24,height:24)
-        locationsButton?.frame=NSRect(x:root.bounds.width-65,y:root.bounds.height-38,width:24,height:24)
         resizeHandle?.frame=NSRect(x:root.bounds.width-32,y:2,width:30,height:30)
         clock.needsDisplay=true
         #if !BASIC

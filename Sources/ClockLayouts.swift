@@ -171,8 +171,17 @@ final class ClockPanelContent:NSView {
         guard let owner,let view=owner.clock else{return}
         let classic=view.design.style == .classic
         let show=classic || hovering || window?.isKeyWindow==true || NSWorkspace.shared.isVoiceOverEnabled
-        let width:CGFloat=classic ? 56:82
-        toolbarPlate.frame=NSRect(x:bounds.width-12-width,y:bounds.height-38,width:width,height:24)
+        // Keep the capsule clear of the scaled corner, including in classic mode.
+        let inset=max(7,ceil((24*view.canvas.scale-12)*0.293)+3)
+        let right=bounds.maxX-inset, bottom=bounds.maxY-inset-24
+        let width:CGFloat=classic ? 55:82
+        toolbarPlate.frame=NSRect(x:right-width,y:bottom,width:width,height:24)
+        func buttonFrame(_ slot:CGFloat)->NSRect {
+            NSRect(x:right-26-slot*27,y:bottom,width:24,height:24)
+        }
+        owner.closeButton?.frame=buttonFrame(0)
+        owner.locationsButton?.frame=buttonFrame(1)
+        owner.layoutButton?.frame=buttonFrame(2)
         toolbarPlate.isHidden = !show
         owner.locationsButton?.isHidden = !show
         owner.layoutButton?.isHidden = !show || classic
