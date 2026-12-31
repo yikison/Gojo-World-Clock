@@ -199,6 +199,9 @@ extension ClockController {
         else if v=="on" || v=="off" {settings.set(v=="on",forKey:k)}
         else {settings.set(v,forKey:k)}
         if k.hasPrefix("world.lang.") {settings.set("custom",forKey:"world.display")}
+        #if !BASIC
+        if k=="world.motion" && v=="static" {resetWarning()}
+        #endif
         if k=="world.layout" || k.hasPrefix("world.layout.") {clock.applyDesign(settings)}
         worldRefresh(k=="world.disable" || k=="world.feature.compact")
     }

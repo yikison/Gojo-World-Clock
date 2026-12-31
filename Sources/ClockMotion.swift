@@ -387,7 +387,7 @@ final class ClockMotion:NSObject {
         // Let brief occlusions reuse the current plates. Once AppKit confirms
         // sustained occlusion, rely on its notifications and the minute tick.
         let duration=hiddenSince.map{now-$0} ?? 0
-        let asleep=owner.displaySleeping || state.sessionHidden
+        let asleep=owner.activitySuspended || state.sessionHidden
         if asleep || duration>=5 {
             // Small panels keep one warm set for a quick return. The minute
             // tick also checks this deadline, without an extra wakeup.
@@ -509,9 +509,12 @@ final class ClockMotion:NSObject {
     #endif
 }
 
-let motionChoices=[("static","静态"),("smart","智能"),("eco","节能")]
+let motionChoices=[("static","动效关闭"),("smart","智能"),("eco","节能")]
 extension ClockController {
-    var motionMode:String {W.enabled("motion") ? settings.string(forKey:"world.motion") ?? "smart":"static"}
+    var motionMode:String {
+        guard W.enabled("motion"),let saved=settings.string(forKey:"world.motion"),motionChoices.contains(where:{$0.0==saved}) else{return "static"}
+        return saved
+    }
     func motionEnabled(_ i:Int)->Bool {(settings.object(forKey:"world.animate."+photoRegionKeys[i]) as? Bool) ?? true}
     @objc func toggleMotionCity(_ b:NSMenuItem) {
         let i=b.tag

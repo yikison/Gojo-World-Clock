@@ -134,10 +134,13 @@ struct WeatherBlend {
     }
 }
 extension ClockController {
-    var dynamicWeather:Bool {settings.object(forKey:"world.dynamicWeather") as? Bool ?? true}
+    var dynamicWeatherPreference:Bool {settings.object(forKey:"world.dynamicWeather") as? Bool ?? true}
+    var dynamicWeather:Bool {motionMode != "static" && dynamicWeatherPreference}
     @objc func toggleDynamicWeather(_ item:NSMenuItem) {
-        settings.set(!dynamicWeather,forKey:"world.dynamicWeather")
+        guard motionMode != "static" else{return}
+        settings.set(!dynamicWeatherPreference,forKey:"world.dynamicWeather")
         item.state=dynamicWeather ? .on:.off
+        if !dynamicWeather { resetWarning() }
         refreshMotion()
     }
 }

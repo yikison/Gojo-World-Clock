@@ -1161,6 +1161,14 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
     }
     var displaySleeping=false
+    var sessionSuspended=false
+    var sessionLocked=false
+    var sessionInactive=false
+    var activitySuspended:Bool {displaySleeping || sessionSuspended}
+    var contentVisible:Bool {
+        guard let panel else{return false}
+        return (panel.isVisible && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)) || cityPicker?.panel.isVisible == true
+    }
     var weatherAttempts: [Int:Date] = [:]
     var weatherBatch: [Int] = []
     let weatherCache=ClockWeatherCache.url
@@ -1296,7 +1304,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return Array(due.prefix(10))
     }
     func fetchWeather() {
-        guard weatherOnline, !displaySleeping, !weatherBusy else { return }
+        guard weatherOnline, !activitySuspended, contentVisible, !weatherBusy else { return }
         let now = Date()
         let batch = nextWeatherBatch(at:now)
         guard !batch.isEmpty else { return }
@@ -1320,7 +1328,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         weatherTask?.resume()
     }
     func completeWeather(requestID:UUID,readings:[Int:WeatherReading]) {
-        guard weatherRequestID==requestID,!displaySleeping else{return}
+        guard weatherRequestID==requestID,!activitySuspended else{return}
         let batch=weatherBatch
         let continueFetching = !batch.isEmpty
         weatherBatch = []
@@ -1426,13 +1434,25 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         displaySleeping = !screens.isEmpty && screens.allSatisfy{CGDisplayIsAsleep($0.uint32Value) != 0}
         layoutContent()
         if let data=try? Data(contentsOf:weatherCache),let cached=try? ClockWeatherCache.decode(data) {clock.weather=cached}
-        watchConnection();fetchWeather()
+        sessionLocked=((CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
+        sessionSuspended=sessionLocked
+        watchConnection()
         #if !BASIC
         motion=ClockMotion(self)
         #endif
         position(); applyLevel(); panel.orderFrontRegardless(); tick()
         scheduleMinuteTick()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displaySlept), name: NSWorkspace.willSleepNotification, object: nil)
+        let workspace=NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification,NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.addObserver(self,selector:#selector(sessionChanged(_:)),name:name,object:nil)
+        }
+        for name in ["com.apple.screenIsLocked","com.apple.screenIsUnlocked"] {
+            DistributedNotificationCenter.default().addObserver(self,selector:#selector(lockChanged(_:)),name:Notification.Name(name),object:nil)
+        }
+        NotificationCenter.default.addObserver(self,selector:#selector(contentVisibilityChanged),name:NSWindow.didChangeOcclusionStateNotification,object:panel)
+        workspace.addObserver(self,selector:#selector(contentVisibilityChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displaySlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.screensDidWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refitScreen), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -1497,15 +1517,16 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func scheduleMinuteTick() {
         timer?.invalidate()
-        guard !displaySleeping else{return}
+        guard !activitySuspended else{return}
         let now = Date().timeIntervalSince1970
         // Each supported zone changes its displayed HH:mm on this boundary.
         let next = Timer(timeInterval: 60 - now.truncatingRemainder(dividingBy:60) + 0.05, repeats:false) { [weak self] _ in self?.tick() }
-        next.tolerance = 0.1; RunLoop.main.add(next,forMode:.common); timer=next
+        next.tolerance = 1.0; RunLoop.main.add(next,forMode:.common); timer=next
     }
     @objc func tick() {
-        guard !displaySleeping else{return}
+        guard !activitySuspended else{return}
         scheduleMinuteTick()
+        guard contentVisible || snapshotPath != nil else{return}
         let instant=Date()
         #if !BASIC
         // Animate a visible, ordinary minute crossing only. A wake or hidden
@@ -1548,11 +1569,36 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         cityPicker?.refresh()
     }
     @objc func displaySlept(){
-        displaySleeping=true;clock?.confirmedWeather.removeAll();weatherAttempts.removeAll();timer?.invalidate();timer=nil
-        cancelWeather();refreshMotion()
-        clock.discardRasters();clock.faces.removeAll()
+        displaySleeping=true;suspendContent()
     }
-    @objc func woke(){displaySleeping=false;tick()}
+    private func suspendContent() {
+        clock?.confirmedWeather.removeAll();weatherAttempts.removeAll();timer?.invalidate();timer=nil
+        cancelWeather();refreshMotion()
+        clock?.discardRasters();clock?.faces.removeAll()
+    }
+    @objc func woke(){
+        let screens=NSScreen.screens.compactMap { $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber }
+        displaySleeping = !screens.isEmpty && screens.allSatisfy{CGDisplayIsAsleep($0.uint32Value) != 0}
+        if !activitySuspended {tick()}
+    }
+    @objc private func sessionChanged(_ n:Notification) {
+        sessionInactive=n.name==NSWorkspace.sessionDidResignActiveNotification
+        updateSessionSuspension()
+    }
+    @objc private func lockChanged(_ n:Notification) {
+        sessionLocked=n.name.rawValue=="com.apple.screenIsLocked"
+        updateSessionSuspension()
+    }
+    private func updateSessionSuspension() {
+        let next=sessionInactive || sessionLocked
+        guard next != sessionSuspended else{return}
+        sessionSuspended=next
+        if next {suspendContent()} else if !activitySuspended {tick()}
+    }
+    @objc private func contentVisibilityChanged() {
+        guard !activitySuspended else{return}
+        if contentVisible {tick()} else if weatherBusy {cancelWeather()}
+    }
     @objc func refitScreen() { resize(to:preferredWidth,anchor:panel.frame,saveWidth:false) }
     @objc func position() {
         guard panel != nil else { return }
@@ -1678,6 +1724,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             for (key,title) in motionChoices {modes.addItem(worldItem(W.t(title),"world.motion",key,motionMode==key))}
             menu.sub(W.t("城市动效"),modes)
             add("动态天气",action:#selector(toggleDynamicWeather(_:)),checked:dynamicWeather)
+            menu.items.last?.isEnabled = motionMode != "static"
         }
         #endif
         menu.addItem(.separator())
