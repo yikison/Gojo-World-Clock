@@ -1,6 +1,10 @@
 import Cocoa
 
 enum ClockGlass {
+    static let pickerIcon=NSColor(name:nil) { appearance in
+        let dark=appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua
+        return NSColor(white:dark ? 0.74:0.35,alpha:1)
+    }
     static var solid: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
     static var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static var contrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
@@ -55,6 +59,7 @@ final class PhotoToolbar:NSView {
 
 class GlassButton:NSButton {
     var accent:NSColor?
+    var fillOverride:NSColor?
     var prominent=false
     var selected=false {didSet {needsDisplay=true;setAccessibilitySelected(selected)}}
     var quiet=false
@@ -87,7 +92,7 @@ class GlassButton:NSButton {
                 NSBezierPath(roundedRect:r.insetBy(dx:1,dy:2),xRadius:9,yRadius:9).fill()
             }
         } else if filled || !quiet || hot || down {
-            let tint:NSColor? = filled ? ClockGlass.ocean : nil
+            let tint:NSColor? = filled ? (fillOverride ?? ClockGlass.ocean) : nil
             ClockGlass.lens(r,radius:r.height/2,tint:tint,active:filled)
             if hot || down {
                 (down ? NSColor.black:NSColor.systemBlue).withAlphaComponent(down ? 0.20:0.14).setFill()
@@ -128,6 +133,7 @@ class GlassButton:NSButton {
 }
 
 final class GlassSegments:NSSegmentedControl {
+    var selectionColor:NSColor?
     override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
 
     // Match the equal-width artwork, including its top and bottom padding.
@@ -164,7 +170,7 @@ final class GlassSegments:NSSegmentedControl {
             let pressed=enabled && pressedSegment==i
             let chip=NSBezierPath(roundedRect:rect,xRadius:6,yRadius:6)
             if selected || pressed || (enabled && hotSegment==i) {
-                let fill:NSColor=selected && enabled ? ClockGlass.selectionFill : NSColor.labelColor.withAlphaComponent(pressed ? 0.18:0.09)
+                let fill:NSColor=selected && enabled ? (ClockGlass.contrast ? ClockGlass.selectionFill : (selectionColor ?? ClockGlass.selectionFill)) : NSColor.labelColor.withAlphaComponent(pressed ? 0.18:0.09)
                 fill.setFill();chip.fill()
                 if selected && pressed { NSColor.black.withAlphaComponent(0.16).setFill();chip.fill() }
             }
@@ -201,7 +207,8 @@ final class GlassSegments:NSSegmentedControl {
 // Shared pointer feedback without introducing a child over clickable controls.
 final class ClockRowHover:NSObject {
     private weak var view:NSView?
-    private(set) var inside=false
+    var changed:((Bool)->Void)?
+    private(set) var inside=false {didSet {changed?(inside)}}
     func attach(_ row:NSView) {
         guard view == nil else {return}
         view=row

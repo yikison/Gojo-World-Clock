@@ -3,6 +3,8 @@ import Cocoa
 private final class PickerSurface:NSView {
     override func draw(_ dirtyRect:NSRect) {
         let split = floor(bounds.width * 0.41)
+        NSColor.windowBackgroundColor.setFill()
+        bounds.fill()
         NSColor.controlBackgroundColor.setFill()
         NSRect(x:split,y:0,width:bounds.width-split,height:bounds.height).fill()
         NSColor.separatorColor.setFill()
@@ -11,6 +13,10 @@ private final class PickerSurface:NSView {
             NSRect(x:0,y:y,width:bounds.width,height:0.5).fill()
         }
     }
+}
+
+private final class ScenePreview:NSImageView {
+    override func hitTest(_ point:NSPoint)->NSView? {nil}
 }
 
 private final class CityRow:NSTableCellView {
@@ -28,7 +34,7 @@ private final class CityRow:NSTableCellView {
         if view is NSButton || (view as? NSTextField)?.isEditable == true { return view }
         return view != nil && onPick != nil ? self : nil
     }
-    private let hover=ClockRowHover()
+    let hover=ClockRowHover()
     override func viewDidMoveToWindow() {super.viewDidMoveToWindow();hover.attach(self)}
     var picked=false
     override func draw(_ dirtyRect:NSRect) {
@@ -41,7 +47,7 @@ private final class CityRow:NSTableCellView {
             NSRect(x:34,y:0,width:bounds.width-42,height:0.5).fill()
         }
         if picked {
-            ClockGlass.accentInk.withAlphaComponent(ClockGlass.dark ? 0.18:0.11).setFill()
+            NSColor.systemBlue.withAlphaComponent(ClockGlass.dark ? 0.14:0.08).setFill()
             NSBezierPath(roundedRect:bounds.insetBy(dx:2,dy:2),xRadius:12,yRadius:12).fill()
         }
     }
@@ -61,6 +67,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     unowned let owner: ClockController
     private var clock: ClockView { owner.clock }
     let panel: NSPanel
+    let scope=GlassSegments(labels:["",""],trackingMode:.selectOne,target:nil,action:nil)
     let search = NSSearchField()
     let available = NSTableView(), chosen = NSTableView()
     let sort = GlassSegments(labels:["当地时间 ↑","手动拖动"], trackingMode:.selectOne, target:nil, action:nil)
@@ -71,8 +78,8 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private var matches = [Int](), selected = [Int]()
     private let dragType = NSPasteboard.PasteboardType("local.brazil.clock.city")
 
-    let interfaceButton=GlassButton(), cardsButton=GlassButton(), more=GlassButton(), tool=GlassButton()
-    let selectAll=GlassButton(), resetButton=GlassButton(), done=GlassButton(), stars=GlassButton(), groups=GlassButton()
+    let interfaceButton=GlassButton(), more=GlassButton(), tool=GlassButton()
+    let selectAll=GlassButton(), resetButton=GlassButton(), done=GlassButton(), groups=GlassButton()
     let hint=NSTextField(labelWithString:"")
     let groupName=NSTextField(), save=GlassButton(), cancel=GlassButton()
     var sheet:GlassPlate?
@@ -81,6 +88,66 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var favorites:Set<String> {Set(owner.settings.stringArray(forKey:"world.stars") ?? [])}
     var savedGroups:[String:[String]] {owner.settings.dictionary(forKey:"world.groups") as? [String:[String]] ?? [:]}
 
+    private weak var hovered:CityRow?
+    private let preview=ScenePreview()
+    private var generation=0
+    @objc private func previewScrolled(_ note:Notification) {hidePreview()}
+    private func hidePreview() {
+        generation += 1
+        hovered=nil
+        preview.removeFromSuperview()
+        preview.image=nil
+    }
+    private func showPreview(_ row:CityRow, _ i:Int) {
+        hidePreview()
+        hovered=row
+        let token=generation
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.30) { [weak self,weak row] in
+            guard let self,let row,self.generation==token,self.panel.isVisible,
+                  self.sheet==nil,row.window===self.panel,!row.visibleRect.isEmpty,
+                  let url=self.clock.photoAssets[self.clock.photoKey(for:i)] else {return}
+            DispatchQueue.global(qos:.userInitiated).async {
+                guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),
+                      let image=CGImageSourceCreateThumbnailAtIndex(source,0,[
+                        kCGImageSourceCreateThumbnailFromImageAlways:true,
+                        kCGImageSourceThumbnailMaxPixelSize:960,
+                        kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else {return}
+                DispatchQueue.main.async { [weak self,weak row] in
+                    guard let self,let row,self.generation==token,self.sheet==nil,
+                          row.window===self.panel,let root=self.panel.contentView else {return}
+                    guard let scroll=self.chosen.enclosingScrollView else {return}
+                    let area=scroll.convert(scroll.bounds,to:root).insetBy(dx:10,dy:6)
+                    let factor=min(area.width/CGFloat(image.width),area.height/CGFloat(image.height))
+                    let w=CGFloat(image.width)*factor,h=CGFloat(image.height)*factor
+                    let y=max(area.minY,min(area.maxY-h,row.convert(row.bounds,to:root).midY-h/2))
+                    let view=self.preview
+                    view.frame=NSRect(x:area.midX-w/2,y:y,width:w,height:h).integral
+                    view.wantsLayer=true
+                    view.layer?.cornerRadius=14
+                    view.layer?.masksToBounds=true
+                    view.image=NSImage(cgImage:image,size:view.bounds.size)
+                    view.subviews.forEach {$0.removeFromSuperview()}
+                    let label=NSTextField(labelWithString:"  "+W.city(i,W.ui)+"  ·  "+W.time(i,self.clock.now,W.lang(i))+"  ")
+                    label.font = .systemFont(ofSize:13,weight:.medium)
+                    label.textColor = .white
+                    label.sizeToFit()
+                    label.frame=NSRect(x:12,y:12,width:min(w-24,label.frame.width),height:20)
+                    label.wantsLayer=true
+                    label.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.62).cgColor
+                    label.layer?.cornerRadius=9
+                    label.layer?.masksToBounds=true
+                    view.addSubview(label)
+                    root.addSubview(view)
+                }
+            }
+        }
+    }
+    #if WIDGET_CHECKS
+    func testHover(_ index:Int, _ inside:Bool) {
+        (available.view(atColumn:0,row:index,makeIfNecessary:true) as? CityRow)?.hover.changed?(inside)
+    }
+    var previewActive:Bool {preview.superview != nil}
+    #endif
     init(_ owner:ClockController) {
         self.owner=owner
         let screen=(owner.panel?.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width:860,height:700)
@@ -93,13 +160,9 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         panel.hidesOnDeactivate=false
         panel.delegate=self
         let root=PickerSurface(frame:panel.contentView!.bounds)
-        panel.isOpaque=false
+        panel.isOpaque=true
         panel.backgroundColor = .windowBackgroundColor
-        panel.titlebarAppearsTransparent=false
-        let material=NSVisualEffectView(frame:root.bounds)
-        material.blendingMode = .behindWindow;material.material = .sidebar;material.state = .active
-        panel.contentView=material
-        material.addSubview(root)
+        panel.contentView=root
         let split=floor(w*0.41), width=split-32, right=split+22, detail=w-right-22
         func put(_ view:NSView,_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ height:CGFloat) {
             view.frame=NSRect(x:x,y:y,width:width,height:height)
@@ -107,6 +170,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         func button(_ b:NSButton,_ icon:String,_ a:Selector,_ x:CGFloat,_ y:CGFloat,_ length:CGFloat) {
             (b as? GlassButton)?.quiet=true
+            (b as? GlassButton)?.accent = ClockGlass.pickerIcon
             b.isBordered=false
             b.target=self;b.action=a
             b.image=NSImage(systemSymbolName:icon,accessibilityDescription:nil)
@@ -116,21 +180,23 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             b.lineBreakMode = .byTruncatingTail
             put(b,x+3,y-1,length-6,34)
         }
-        button(interfaceButton,"globe.americas.fill",#selector(language(_:)),12,h-46,width*0.47)
-        button(cardsButton,"rectangle.stack.fill",#selector(language(_:)),12+width*0.47,h-46,width*0.55)
-        button(groups,"folder.fill",#selector(groupMenu(_:)),right-8,h-46,detail*0.43)
-        button(tool,"clock.fill",#selector(openTools),right-8+detail*0.43,h-46,detail*0.43)
+        button(interfaceButton,"globe",#selector(language(_:)),8,h-44,40)
+        interfaceButton.imagePosition = .imageOnly
+        button(groups,"folder",#selector(groupMenu(_:)),right-8,h-46,detail*0.43)
+        button(tool,"clock",#selector(openTools),right-8+detail*0.43,h-46,detail*0.43)
         button(more,"slider.horizontal.3",#selector(options(_:)),w-59,h-46,46)
         more.imagePosition = .imageOnly
         done.prominent=true;save.prominent=true
-        groups.accent = .systemOrange;tool.accent = .systemTeal;cardsButton.accent = .systemIndigo
-        interfaceButton.accent = .systemBlue
+        done.fillOverride = .systemBlue
+        scope.selectionColor = .systemBlue
+        sort.selectionColor = .systemBlue
         search.controlSize = .large
         search.font = .systemFont(ofSize:13)
         search.delegate=self;search.sendsSearchStringImmediately=true
-        put(search,16,h-104,width-36,30)
-        button(stars,"star",#selector(toggleFilter),width-16,h-105,38)
-        stars.isBordered=false;stars.imagePosition = .imageOnly
+        put(search,52,h-42,width-36,30)
+        scope.target=self;scope.action = #selector(toggleFilter)
+        scope.segmentDistribution = .fillEqually
+        put(scope,15,h-104,width+2,30)
         count.font = .systemFont(ofSize:19,weight:.semibold)
         put(count,right,h-103,detail*0.34,26)
         sort.target=self;sort.action = #selector(changeSort)
@@ -139,14 +205,14 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         sort.font = .systemFont(ofSize:11.5)
         put(sort,right+detail*0.35,h-104,detail*0.65,30)
         for (field,x) in [(results,CGFloat(17)),(hint,right)] {
-            field.textColor = ClockGlass.detailInk
+            field.textColor = .secondaryLabelColor
             field.font = .systemFont(ofSize:11.5)
             field.lineBreakMode = .byTruncatingTail
             put(field,x,h-132,x == right ? detail : width,19)
         }
         for table in [available,chosen] {
             let scroll=NSScrollView()
-            scroll.hasVerticalScroller=true
+            scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
             scroll.borderType = .noBorder
             scroll.drawsBackground=false
             put(scroll,table === available ? 10 : right-6,58,table === available ? width+12 : detail+12,h-196)
@@ -159,9 +225,13 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
             table.delegate=self;table.dataSource=self;scroll.documentView=table;table.sizeLastColumnToFit()
         }
+        if let clip=available.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications=true
+            NotificationCenter.default.addObserver(self,selector:#selector(previewScrolled(_:)),name:NSView.boundsDidChangeNotification,object:clip)
+        }
         chosen.setDraggingSourceOperationMask(.move,forLocal:true)
         chosen.registerForDraggedTypes([dragType])
-        chosen.setDraggingSourceOperationMask(.move,forLocal:true)
+
 
         button(selectAll,"checkmark.circle",#selector(all),10,8,width*0.42)
         button(resetButton,"arrow.counterclockwise",#selector(reset),10+width*0.42,8,width*0.60)
@@ -170,7 +240,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         put(pacific,right,13,detail-201,24)
         button(aboutButton,"info.circle",#selector(ClockController.showClockAbout),w-204,8,96)
         aboutButton.target=owner
-        aboutButton.quiet=false
+        aboutButton.quiet=true
         aboutButton.title=ClockAbout.version
         button(done,"",#selector(finish),w-108,8,96)
         done.image=nil;done.imagePosition = .noImage
@@ -184,7 +254,18 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     @objc func finish() { panel.performClose(nil) }
     func popup(_ m:NSMenu,_ b:NSButton) {m.popUp(positioning:nil,at:NSPoint(x:0,y:b.bounds.minY-3),in:b)}
-    @objc func language(_ b:NSButton) {showSheet(b === interfaceButton ? "world.interface":"world.display")}
+    func languageOptions() -> NSMenu {
+        let menu=NSMenu()
+        menu.sub(W.t("界面语言")+" · "+W.languageName(W.ui),owner.languageMenu(interface:true))
+        let modes=["local":"当地语言","custom":"按城市设置","same":"跟随界面"]
+        let current=modes[W.mode].map { W.t($0) } ?? W.languageName(W.mode)
+        menu.sub(W.t("卡片语言")+" · "+current,owner.languageMenu())
+        return menu
+    }
+    @objc func language(_ b:NSButton) {
+        closeSheet()
+        popup(languageOptions(),b)
+    }
     @objc func openTools(){panel.orderOut(nil);owner.launchTools()}
     @objc func options(_ b:NSButton) {
         showSheet("settings")
@@ -219,9 +300,13 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         var set=favorites;let key=photoRegionKeys[b.tag]
         if set.remove(key)==nil {set.insert(key)}
         owner.settings.set(set.sorted(),forKey:"world.stars")
-        refresh()
+        filter()
     }
-    @objc func toggleFilter(){favoritesOnly.toggle();refresh()}
+    @objc func toggleFilter(){
+        favoritesOnly=scope.selectedSegment==1
+        filter()
+        if !matches.isEmpty { available.scrollRowToVisible(0) }
+    }
     @objc func groupMenu(_ b:NSButton) {
         let m=NSMenu()
         let item=m.addItem(withTitle:W.t("保存当前分组"),action:#selector(startGroup),keyEquivalent:"")
@@ -301,6 +386,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func windowWillClose(_ notification:Notification) {
         closeSheet()
         suspendGroupEditing()
+        hidePreview()
         clock.thumbnails.removeAll()
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { sender.makeFirstResponder(nil) }
@@ -323,22 +409,15 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         selected = clock.orderedLocations
         panel.title=W.t("世界时钟")
         search.placeholderString=W.t("城市、国家或时区")
-        let mode=["local":"当地语言","custom":"按城市设置","same":"跟随界面"][W.mode]
-        interfaceButton.title=" "+W.languageName(W.ui)+"  ▾"
-        interfaceButton.toolTip=W.t("界面语言")
-        cardsButton.title=" "+(mode.map{W.t($0)} ?? W.languageName(W.mode))+"  ▾"
-        cardsButton.toolTip=W.t("卡片语言")
+        interfaceButton.toolTip=W.t("界面语言")+" · "+W.t("卡片语言")
         tool.isHidden = !W.hasTools
-        groups.isHidden = !W.enabled("groups");stars.isHidden=groups.isHidden
+        groups.isHidden = !W.enabled("groups")
         if groups.isHidden {favoritesOnly=false;suspendGroupEditing()}
         #if BASIC
         more.isHidden=true
         #endif
         more.toolTip=W.t("增强功能");tool.title=" "+W.t("时钟工具");groups.title=" "+W.t("城市分组")+"  ▾"
-        stars.image=NSImage(systemSymbolName:favoritesOnly ? "star.fill" : "star",accessibilityDescription:nil)
-        stars.selected=favoritesOnly
-        stars.accent=favoritesOnly ? .systemOrange : .secondaryLabelColor
-        stars.toolTip=W.t(favoritesOnly ? "全部城市" : "仅看收藏")
+        scope.selectedSegment=favoritesOnly ? 1:0
         groupName.placeholderString=W.t("分组名称");save.toolTip=W.t("保存");cancel.toolTip=W.t("取消")
         count.stringValue=W.t("已选")+"  "+String(selected.count)
         hint.stringValue=W.t("点击名称可改名，清空恢复原名")
@@ -349,12 +428,12 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         aboutButton.toolTip=ClockAbout.menuTitle
         aboutButton.setAccessibilityLabel(ClockAbout.menuTitle)
         done.title=W.t("完成")
-        for b in [interfaceButton,cardsButton,groups,tool,selectAll,resetButton,pacific,done] {
+        for b in [interfaceButton,groups,tool,selectAll,resetButton,pacific,done] {
             var size:CGFloat=12
             while size>10 && (b.title as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:size)]).width>b.frame.width-(b.image==nil ? 22:43) {size-=0.5}
             b.font = .systemFont(ofSize:size,weight:.medium)
         }
-        for b in [interfaceButton,cardsButton,more,stars,save,cancel] { b.setAccessibilityLabel(b.toolTip ?? b.title) }
+        for b in [interfaceButton,more,save,cancel] { b.setAccessibilityLabel(b.toolTip ?? b.title) }
         sort.selectedSegment = clock.manual ? 1 : 0
         sort.needsDisplay = true
         pacific.state = owner.settings.bool(forKey:pacificModeKey) ? .on : .off
@@ -365,7 +444,23 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func filter() {
         matches = clock.matches(search.stringValue)
         if favoritesOnly {let f=favorites;matches=matches.filter{f.contains(photoRegionKeys[$0])}}
-        results.stringValue=matches.isEmpty ? W.t("未找到匹配城市") : W.t(favoritesOnly ? "仅看收藏" : "城市")+"  "+String(matches.count)
+        scope.setLabel(W.t("全部城市")+"  "+String(locations.count),forSegment:0)
+        let favoriteTitle=["zh-Hans":"收藏","zh-Hant":"收藏","pt-BR":"Favoritos","es":"Favoritos","fr":"Favoris","de":"Favoriten","it":"Preferiti","ja":"お気に入り","ko":"즐겨찾기","ru":"Избранное","ar":"المفضلة"][W.ui] ?? "Favorites"
+        scope.setLabel(favoriteTitle+"  "+String(favorites.count),forSegment:1)
+        results.isHidden = !matches.isEmpty && search.stringValue.isEmpty && !groups.isHidden
+        scope.needsDisplay=true
+        scope.isHidden=groups.isHidden
+        results.frame.origin.y=scope.frame.minY+(groups.isHidden ? 4 : -28)
+        if let list=available.enclosingScrollView {
+            list.frame.size.height=panel.contentView!.bounds.height - (results.isHidden || groups.isHidden ? 170 : 196)
+        }
+        let emptyFavorite=W.ui=="zh-Hans" ? "在「全部城市」点 ☆ 收藏城市" : "☆  "+favoriteTitle+"  0"
+        results.stringValue=matches.isEmpty ? (favoritesOnly && favorites.isEmpty ? emptyFavorite : W.t("未找到匹配城市")) : W.t("城市")+"  "+String(matches.count)
+
+        selectAll.isEnabled = !matches.isEmpty && !clock.selectedLocations.isSuperset(of:matches)
+        selectAll.alphaValue=selectAll.isEnabled ? 1:0.55
+        selectAll.title=W.t("全选")+(matches.count == locations.count ? "" : " ("+String(matches.count)+")")
+        hidePreview()
         available.reloadData()
         available.layoutSubtreeIfNeeded()
     }
@@ -386,12 +481,16 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         item.tag = pacific.state == .on ? 1 : 0
         owner.changePacific(item)
     }
-    @objc func all() { closeSheet(); owner.selectAllLocations() }
+    @objc func all() {
+        closeSheet()
+        owner.setLocations(clock.selectedLocations.union(matches))
+    }
     @objc func reset() { closeSheet(); owner.resetLocations() }
     @objc func toggle(_ sender:NSButton) { toggleIndex(sender.tag) }
     private func toggleIndex(_ index:Int) {
         var indices = clock.selectedLocations
         if indices.remove(index) == nil { indices.insert(index) }
+        guard !indices.isEmpty else {return}
         owner.setLocations(indices)
         if !panel.isVisible {refresh()}
         if sheet != nil { closeSheet() }
@@ -423,18 +522,25 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let prefix = editing ? (clock.manual ? "≡" : city?.flag ?? "") : (row==0 || Places.initial(matches[row-1],W.ui) != Places.initial(i,W.ui) ? Places.initial(i,W.ui) : "")
         let marker=NSTextField(labelWithString:prefix)
         marker.font = .systemFont(ofSize:editing ? 15 : 12,weight:.semibold)
-        marker.textColor = editing ? ClockGlass.detailInk : ClockGlass.accentInk
+        marker.textColor = .secondaryLabelColor
         marker.alignment = .center
-        marker.frame=NSRect(x:0,y:editing ? 20:14,width:editing ? 24:32,height:21)
+        marker.frame=NSRect(x:0,y:editing ? 20:14,width:editing ? 24:19,height:21)
         cell.addSubview(marker)
-        let left:CGFloat=editing ? 100:34
-        if editing, let img=clock.cityThumbnail(i) {
-            let photo=NSImageView(frame:NSRect(x:26,y:10,width:64,height:42))
+        let left:CGFloat=editing ? 100:81
+        if !editing {
+            cell.hover.changed={ [weak self,weak cell] inside in
+                guard let self,let cell else {return}
+                if inside {self.showPreview(cell,i)}
+                else if self.hovered===cell {self.hidePreview()}
+            }
+        }
+        if let img=clock.cityThumbnail(i) {
+            let photo=NSImageView(frame:editing ? NSRect(x:26,y:10,width:64,height:42) : NSRect(x:20,y:9,width:53,height:34))
             photo.wantsLayer=true;photo.layer?.cornerRadius=9;photo.layer?.masksToBounds=true
             photo.image=img;photo.imageScaling = .scaleProportionallyUpOrDown
             photo.layer?.contentsGravity = .resizeAspectFill
             cell.addSubview(photo)
-            if !clock.manual {marker.isHidden=true}
+            if editing && !clock.manual {marker.isHidden=true}
         }
         let name = editing ? NSTextField() : NSTextField(labelWithString:title)
         if editing {
@@ -462,7 +568,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         name.toolTip = editing ? nameHint(i) : W.label(i,W.ui)
         let line = NSTextField(labelWithString:detail)
         line.font = .systemFont(ofSize:12)
-        line.textColor = ClockGlass.detailInk
+        line.textColor = .secondaryLabelColor
         line.frame = NSRect(x:left,y:editing ? 12:7,width:w-left-(editing ? 158:77),height:17)
         line.lineBreakMode = editing ? .byTruncatingTail : .byTruncatingMiddle
         line.toolTip = detail
@@ -476,12 +582,11 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             time.autoresizingMask = .minXMargin
             cell.addSubview(time)
         }
-        let button = GlassButton(image:NSImage(systemSymbolName:editing ? "minus.circle" : (active ? "checkmark.circle" : "plus.circle"),accessibilityDescription:nil)!,target:self,action:#selector(toggle(_:)))
+        let button = GlassButton(image:NSImage(systemSymbolName:editing ? "minus.circle" : (active ? "checkmark" : "plus"),accessibilityDescription:nil)!,target:self,action:#selector(toggle(_:)))
         button.isBordered = false;button.quiet=true
         button.tag = i
-        button.contentTintColor = editing ? .labelColor.withAlphaComponent(0.78) : .systemTeal
         button.imagePosition = .imageOnly
-        button.accent = editing ? ClockGlass.detailInk : ClockGlass.accentInk
+        button.accent = editing ? ClockGlass.pickerIcon : NSColor.systemBlue
         button.isEnabled = !active || selected.count > 1
         button.toolTip = W.t(active ? "移除" : "添加")+" "+title
         button.setAccessibilityLabel(W.t(active ? "移除" : "添加")+" "+title)
@@ -493,7 +598,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let icon=editing ? "ellipsis" : (favorite ? "star.fill" : "star")
             let b=GlassButton(image:NSImage(systemSymbolName:icon,accessibilityDescription:nil)!,target:self,action:editing ? #selector(cityOptions(_:)) : #selector(star(_:)))
             b.tag=i;b.isBordered=false;b.imagePosition = .imageOnly;b.quiet=true
-            b.accent = !editing && favorite ? .systemOrange : .labelColor
+            b.accent = !editing && favorite ? .systemBlue : ClockGlass.pickerIcon
             b.toolTip=W.t(editing ? "按城市设置" : (favorite ? "取消收藏":"收藏"))
             b.setAccessibilityLabel((b.toolTip ?? "")+" "+title)
             b.frame=NSRect(x:w-66,y:editing ? 16:11,width:29,height:30)

@@ -8,6 +8,12 @@ extension WeatherReading {
               let seconds=intervalSeconds,(1...3600).contains(seconds) else{return nil}
         return value*3600/Double(seconds)
     }
+    func displayable(at now:Date)->Bool {
+        guard let observed else {return false}
+        return (-75..<1800).contains(now.timeIntervalSince(observed))
+            && (-75..<1800).contains(now.timeIntervalSince(fetched))
+            && (-75..<1800).contains(fetched.timeIntervalSince(observed))
+    }
     var thunder:Bool {[95,96,97,99].contains(code)}
     var snowCode:Bool {[71,73,75,77,85,86].contains(code)}
     func current(at now:Date,confirmed:Date?)->Bool {

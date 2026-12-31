@@ -60,18 +60,31 @@ def build(tmp, args):
     binary.parent.mkdir(parents=True)
     shutil.copyfile("Info.plist", contents / "Info.plist")
     assets(args.assets, tmp / "mount", contents / "Resources")
+    archive = args.out / "sparkle.zip"
+    digest = "0510ce38ba0f7404ea1898c90eb6126990f995fca74e6d0e6145651e5896fa68"
+    if not archive.exists():
+        run("curl", "-fsSL", "https://github.com/sparkle-project/Sparkle/releases/download/2.11.2/Sparkle-for-Swift-Package-Manager.zip", "-o", archive)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+        raise ValueError("Unexpected Sparkle archive")
+    sp = tmp / "sparkle"
+    run("ditto", "-x", "-k", archive, sp)
+    frameworks = contents / "Frameworks"
+    frameworks.mkdir()
+    run("ditto", sp / "Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework", frameworks / "Sparkle.framework")
+    shutil.copyfile(sp / "LICENSE", contents / "Resources/Sparkle-LICENSE.txt")
     entry = Path("Sources/BrazilClock.swift")
     main = tmp / "main.swift"
     shutil.copyfile(entry, main)
     sources = sorted(set(Path("Sources").glob("*.swift")) - {entry})
     run("xcrun", "swiftc", "-O", "-j", "2", "-target", "arm64-apple-macosx15.0",
         main, *sources, "AppUpdater.swift", "-o", binary, "-framework", "Cocoa",
+        "-F", frameworks, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
         "-module-cache-path", args.out / "module-cache")
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     (stage / "Applications").symlink_to("/Applications")
     run("hdiutil", "create", "-fs", "HFS+", "-format", "UDZO", "-volname", "Gojo World Clock",
-        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.11-arm64.dmg")
+        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.14-arm64.dmg")
 
 
 if __name__ == "__main__":

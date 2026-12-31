@@ -97,7 +97,7 @@ struct FaceText {
         let smallFont=NSFont.systemFont(ofSize:11,weight:.regular)
         let eventFont=view.design.style == .classic ? FaceMetrics.holidayFont:smallFont
         holidayWidth=ceil((holiday as NSString).size(withAttributes:[.font:eventFont]).width)+(today ? 16:0)
-        let reading=view.weather[i].flatMap{(-75..<3600).contains(now.timeIntervalSince($0.fetched)) ? $0:nil}
+        let reading=view.weather[i].flatMap{$0.displayable(at:now) ? $0:nil}
         if i==0,view.liveWeather(i) != nil,(view.warning?.strength(at:now) ?? 0)>0 {
             symbol="hurricane"
         } else if reading?.hazardous==true && view.liveWeather(i)==nil {

@@ -54,21 +54,8 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         return body.joined(separator:"\n")
     }
 
-    private static var updateText: (automatic:String, checking:String, cancel:String, retry:String, download:String, downloading:String, ready:String, available:String) {
-        switch W.ui {
-        case "zh-Hans": return ("自动检查更新","正在检查更新…","取消","重试","下载更新","正在下载…","下载完成","发现新版本")
-        case "zh-Hant": return ("自動檢查更新","正在檢查更新…","取消","重試","下載更新","正在下載…","下載完成","發現新版本")
-        case "pt-BR": return ("Buscar atualizações automaticamente","Buscando…","Cancelar","Tentar de novo","Baixar","Baixando…","Download concluído","Nova versão")
-        case "ja": return ("アップデートを自動確認","確認中…","キャンセル","再試行","ダウンロード","ダウンロード中…","ダウンロード完了","新しいバージョン")
-        case "ko": return ("자동 업데이트 확인","확인 중…","취소","재시도","다운로드","다운로드 중…","다운로드 완료","새 버전")
-        case "fr": return ("Vérifier automatiquement les mises à jour","Vérification…","Annuler","Réessayer","Télécharger","Téléchargement…","Téléchargement terminé","Nouvelle version")
-        case "de": return ("Automatisch nach Updates suchen","Suche läuft…","Abbrechen","Erneut suchen","Laden","Laden…","Download abgeschlossen","Neue Version")
-        case "es": return ("Buscar actualizaciones automáticamente","Buscando…","Cancelar","Reintentar","Descargar","Descargando…","Descarga completa","Nueva versión")
-        case "it": return ("Cerca aggiornamenti automaticamente","Verifica…","Annulla","Riprova","Scarica","Download…","Download completato","Nuova versione")
-        case "ru": return ("Проверять обновления автоматически","Проверка…","Отмена","Повторить","Скачать","Загрузка…","Загрузка завершена","Новая версия")
-        case "ar": return ("تحقق تلقائيًا من التحديثات","جارٍ التحقق…","إلغاء","إعادة المحاولة","تنزيل","جارٍ التنزيل…","اكتمل التنزيل","نسخة جديدة")
-        default: return ("Automatically check for updates","Checking…","Cancel","Retry","Download","Downloading…","Download complete","New version")
-        }
+    private static var automaticLabel:String {
+        ["zh-Hans":"自动下载并安装更新","zh-Hant":"自動下載並安裝更新","pt-BR":"Instalar atualizações automaticamente","ja":"アップデートを自動インストール","ko":"업데이트 자동 설치","fr":"Installer les mises à jour automatiquement","de":"Updates automatisch installieren","es":"Instalar actualizaciones automáticamente","it":"Installa aggiornamenti automaticamente","ru":"Автоустановка обновлений","ar":"تثبيت التحديثات تلقائيًا"][W.ui] ?? "Install updates automatically"
     }
 
     private let fullLog:String
@@ -81,14 +68,11 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
     private let actionButton=NSButton()
     private let status=NSTextField(wrappingLabelWithString:"")
     private let symbol=NSImageView()
-    private let spinner=NSProgressIndicator()
     private let heading=NSTextField(labelWithString:"")
     private let notes=NSTextField(wrappingLabelWithString:"")
     private let scroll=NSScrollView()
     private let installedNotes:String
     private let buildLabel:String
-    private var releaseNotes:String?
-    private var releaseTitle:String?
 
     init(_ owner:ClockController) {
         let text=Bundle.main.url(forResource:"更新日志",withExtension:"txt").flatMap { try? String(contentsOf:$0,encoding:.utf8) }
@@ -136,10 +120,6 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         divider.boxType = .separator
         put(divider,40,263,400,1)
         put(symbol,40,281,22,22)
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isIndeterminate=true
-        put(spinner,43,284,16,16)
         status.font = .systemFont(ofSize:13,weight:.medium)
         put(status,71,282,252,20)
         actionButton.target=self
@@ -147,7 +127,7 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         actionButton.bezelStyle = .rounded
         actionButton.controlSize = .large
         put(actionButton,330,273,112,38)
-        let label=NSTextField(labelWithString:Self.updateText.automatic)
+        let label=NSTextField(labelWithString:Self.automaticLabel)
         put(label,40,228,350,20)
         automatic.target=self
         automatic.action = #selector(changeAutomatic)
@@ -157,7 +137,7 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
 
         heading.font = .systemFont(ofSize:14,weight:.semibold)
         put(heading,24,170,280,22)
-        updateControls=[group,divider,symbol,spinner,status,actionButton,label,automatic]
+        updateControls=[group,divider,symbol,status,actionButton,label,automatic]
         history.target=self
         history.action = #selector(historyTapped)
         history.title=Self.labels.history
@@ -180,41 +160,19 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         versionField.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
         versionField.textColor = .secondaryLabelColor
         put(versionField,24,22,250,18)
-        updater.onChange={ [weak self] state in self?.render(state) }
-        render(updater.state)
+        render()
     }
 
-    private func render(_ state:UpdateState) {
-        let t=Self.updateText
+    private func render() {
         automatic.state=updater.automatic ? .on : .off
         let names=["zh-Hans":"软件更新","zh-Hant":"軟體更新","pt-BR":"Atualização","ja":"ソフトウェア更新","ko":"소프트웨어 업데이트","fr":"Mise à jour","de":"Softwareupdate","es":"Actualización","it":"Aggiornamento","ru":"Обновление","ar":"تحديث البرنامج"]
-        var message=names[W.ui] ?? "Software update", action=Self.labels.check
-        var image="arrow.triangle.2.circlepath.circle.fill", color=NSColor.systemBlue
-        var busy=false
-        switch state {
-        case .idle: break
-        case .checking: busy=true; message=t.checking
-        case .downloading: busy=true; message=t.downloading
-        case .current(let value):
-            message=value; image="checkmark.circle.fill"; color = .systemGreen
-        case .available(let version,let detail):
-            message=t.available+" "+version
-            image="arrow.down.circle.fill"; action=t.download
-            releaseTitle=version; releaseNotes=detail
-        case .ready:
-            message=t.ready; image="checkmark.circle.fill"; color = .systemGreen
-        case .failed(let value):
-            message=value; image="exclamationmark.triangle.fill"; color = .systemOrange; action=t.retry
-        }
-        if busy { action=t.cancel; spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        spinner.isHidden = !busy
-        spinner.setAccessibilityLabel(message)
-        symbol.isHidden=busy
+        let message=names[W.ui] ?? "Software update", action=Self.labels.check
+        let image="arrow.triangle.2.circlepath.circle.fill", color=NSColor.systemBlue
         symbol.image=NSImage(systemSymbolName:image,accessibilityDescription:nil)?
             .withSymbolConfiguration(.init(pointSize:17,weight:.medium))
         symbol.contentTintColor=color
         actionButton.title=action
-        actionButton.bezelColor=busy ? nil : .controlAccentColor
+        actionButton.bezelColor = .controlAccentColor
         let w=max(104,actionButton.fittingSize.width)
         actionButton.frame=NSRect(x:444-w,y:273,width:w,height:38)
         versionField.isHidden=message.contains(Self.version)
@@ -224,22 +182,12 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         status.frame=NSRect(x:71,y:292-height/2,width:width,height:height)
         status.toolTip=message
 
-        switch state {
-        case .available: break
-        case .downloading, .ready:
-            if let info=updater.downloadNotes {
-                releaseTitle=info.version
-                releaseNotes=info.detail
-            }
-        default: releaseTitle=nil; releaseNotes=nil
-        }
         if readingHistory {
-            spinner.stopAnimation(nil)
             updateControls.forEach { $0.isHidden=true }
             versionField.isHidden=false
         }
-        heading.stringValue=readingHistory ? Self.labels.history : Self.labels.changes + (releaseTitle.map { " · "+$0 } ?? "")
-        let body=readingHistory ? fullLog : (releaseNotes ?? installedNotes)
+        heading.stringValue=readingHistory ? Self.labels.history : Self.labels.changes
+        let body=readingHistory ? fullLog : installedNotes
         if notes.stringValue != body {
             notes.stringValue=body
             let width=scroll.bounds.width-16
@@ -251,9 +199,7 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
     }
     fileprivate func detach() {
         guard Self.current === self else { return }
-        updater.onChange=nil
         Self.current=nil
-        if case .checking=updater.state { updater.cancel() }
     }
     override func cancelOperation(_ sender:Any?) { if readingHistory { setHistory(false) } else { dismissAbout() } }
     @objc private func dismissAbout() {
@@ -270,7 +216,7 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         history.frame=NSRect(x:460-length,y:168+extra,width:length,height:28)
         heading.frame=NSRect(x:24,y:170+extra,width:history.frame.minX-32,height:22)
         scroll.frame=NSRect(x:24,y:68,width:432,height:98+extra)
-        render(updater.state)
+        render()
     }
     @objc private func historyTapped() { setHistory(!readingHistory) }
     @objc private func changeAutomatic() {
@@ -278,11 +224,7 @@ final class ClockAbout: NSPanel, NSWindowDelegate {
         automatic.state=updater.automatic ? .on : .off
     }
     @objc private func checkTapped() {
-        switch updater.state {
-        case .checking, .downloading: updater.cancel()
-        case .available: updater.download()
-        default: updater.check()
-        }
+        dismissAbout(); updater.check()
     }
 }
 

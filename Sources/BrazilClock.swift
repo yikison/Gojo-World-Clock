@@ -1290,7 +1290,8 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func nextWeatherBatch(at now:Date) -> [Int] {
         let due = clock.selectedLocations.sorted().filter { i in
             let last = max(weatherAttempts[i] ?? .distantPast, clock.confirmedWeather[i] ?? .distantPast)
-            return now.timeIntervalSince(last) > 600 || last > now
+            let retry:TimeInterval = clock.confirmedWeather[i] == nil && clock.selectedLocations.count<=10 ? 180 : 600
+            return now.timeIntervalSince(last) >= retry || last > now
         }
         return Array(due.prefix(10))
     }
@@ -1308,7 +1309,8 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             var values:[Int:WeatherReading]=[:]
             if let http=response as? HTTPURLResponse,http.statusCode==200,let data=data,
                let payload=try? JSONSerialization.jsonObject(with:data) {
-                values = decodeWeather(payload, batch:batch)
+                let now=Date()
+                values = decodeWeather(payload, batch:batch).filter { $0.value.displayable(at:now) }
             }
             let readings=values
             DispatchQueue.main.async {

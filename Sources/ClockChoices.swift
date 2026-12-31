@@ -29,7 +29,7 @@ private final class FeatureRow:NSView {
 extension CityPicker {
     @objc func closeSheet() {
         sheet?.removeFromSuperview();sheet=nil;sheetKey=""
-        for b in [interfaceButton,cardsButton,more] {b.selected=false}
+        for b in [interfaceButton,more] {b.selected=false}
     }
 
     func showSheet(_ key:String, keepPosition:Bool=false) {
@@ -46,7 +46,7 @@ extension CityPicker {
         let surface=GlassPlate(frame:NSRect(x:split,y:53,width:w,height:h))
         surface.radius=0;surface.tint = .controlBackgroundColor
         sheet=surface;root.addSubview(surface)
-        interfaceButton.selected=interface;cardsButton.selected=display;more.selected=options
+        interfaceButton.selected=interface || display;more.selected=options
         let title=options ? W.t("增强功能") : W.t(interface ? "界面语言":"卡片语言")
         let city=photoRegionKeys.firstIndex(where:{"world.lang."+$0==key})
         let heading=NSTextField(labelWithString:city.map{W.city($0,W.ui)+" · "+title} ?? title)
@@ -74,17 +74,11 @@ extension CityPicker {
             func toggle(_ key:String,_ title:String,_ value:Bool,_ icon:String) {
                 let row=FeatureRow(frame:NSRect(x:0,y:0,width:width,height:38))
                 let symbol=NSImageView(image:NSImage(systemSymbolName:icon,accessibilityDescription:nil)!)
-                symbol.frame=NSRect(x:6,y:8,width:24,height:22);symbol.contentTintColor=value ? ClockGlass.accentInk:.secondaryLabelColor
+                symbol.frame=NSRect(x:6,y:8,width:24,height:22);symbol.contentTintColor=ClockGlass.pickerIcon
                 let label=NSTextField(labelWithString:W.t(title))
                 label.frame=NSRect(x:38,y:8,width:width-94,height:21);label.font = .systemFont(ofSize:13,weight:.medium)
                 label.toolTip=label.stringValue
-                if value {
-                    let tick=NSImageView(image:NSImage(systemSymbolName:"checkmark",accessibilityDescription:nil)!)
-                    tick.frame=NSRect(x:width-65,y:11,width:14,height:16)
-                    tick.contentTintColor=ClockGlass.accentInk
-                    tick.setAccessibilityElement(false);row.addSubview(tick)
-                    label.frame.size.width-=16;label.lineBreakMode = .byTruncatingTail
-                }
+                label.lineBreakMode = .byTruncatingTail
                 let control=NSSwitch(frame:NSRect(x:width-44,y:7,width:42,height:24))
                 control.identifier=NSUserInterfaceItemIdentifier(key);control.state=value ? .on:.off
                 control.setAccessibilityLabel(label.stringValue);control.target=self;control.action = #selector(changeFeature(_:))
@@ -100,6 +94,7 @@ extension CityPicker {
                 #if !BASIC
                 _ = line(W.t("城市动效"),22)
                 let modes=GlassSegments(labels:motionChoices.map{W.t($0.1)},trackingMode:.selectOne,target:self,action:#selector(changeMotion(_:)))
+                modes.selectionColor = .systemBlue
                 modes.setAccessibilityLabel(W.t("城市动效"));modes.segmentDistribution = .fillEqually
                 modes.selectedSegment=motionChoices.firstIndex{$0.0==owner.motionMode} ?? 0
                 modes.frame=NSRect(x:3,y:0,width:width-6,height:34)
@@ -109,6 +104,7 @@ extension CityPicker {
                     let row=NSView(frame:NSRect(x:0,y:0,width:width,height:44))
                     for (i,key) in ["world.12","world.f"].enumerated() {
                         let segment=GlassSegments(labels:i==0 ? ["24 h","12 h"]:["°C","°F"],trackingMode:.selectOne,target:self,action:#selector(changeUnit(_:)))
+                        segment.selectionColor = .systemBlue
                         segment.segmentDistribution = .fillEqually
                         segment.identifier=NSUserInterfaceItemIdentifier(key)
                         segment.selectedSegment=owner.settings.bool(forKey:key) ? 1:0
