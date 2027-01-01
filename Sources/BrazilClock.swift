@@ -15,7 +15,6 @@ func formatter(_ format: String, zone: TimeZone) -> DateFormatter {
     clockFormatters[key] = f; return f
 }
 let brazilTime = formatter("HH:mm", zone: brazilZone)
-let brazilDate = formatter("M月d日", zone: brazilZone)
 
 let chinaZone = TimeZone(identifier: "Asia/Shanghai")!
 private enum ClockPhotoPart: String, CaseIterable {
@@ -584,8 +583,16 @@ final class ClockView: NSView {
         cg.scaleBy(x:CGFloat(w)/bounds.width,y:CGFloat(h)/bounds.height)
         draw(bounds)
         NSGraphicsContext.restoreGraphicsState()
+        // A static minute update is a direct image replacement, not a transition.
+        #if !BASIC
+        let suppress=controller?.motionMode == "static"
+        #else
+        let suppress=true
+        #endif
+        if suppress {CATransaction.begin();CATransaction.setDisableActions(true)}
         layer.contentsScale=k
         layer.contents=cg.makeImage()
+        if suppress {CATransaction.commit()}
     }
 
     weak var controller: ClockController?
@@ -643,7 +650,6 @@ final class ClockView: NSView {
     // Keep the original asset key for crops, animation, tower and cache pruning.
     private var photoLighting = [String:Int](), seasonVerified = [String:Bool]()
     var photoCache: [String:NSImage] = [:]
-    private var photoDimensions=[String:CGSize]()
     private var cachedPhotoRasterWidth = 0
     // Cache only the pixels that the card can display. Quantization avoids
     // rebuilding the visible photos for every point while resizing the widget.
@@ -768,7 +774,6 @@ final class ClockView: NSView {
     }
     func imageCrop(_ size:NSSize,card:NSRect,key:String)->NSRect {
         #if BASIC
-        if let optic=CityPlate.all[key] {return optic.crop(size,card:card)}
         var crop=clockPhotoCrop(size:size,destination:card)
         let city=String(key.split(separator:"-").first ?? "")
         if design.style != .classic {
@@ -837,7 +842,7 @@ final class ClockView: NSView {
             card.fill(using:.sourceOver)
         }
         let part = photoDayPart(for: index)
-        if CityPlate.all[photoKey(for:index)]==nil,let anchor=skyAnchor(for:index) {
+        if let anchor=skyAnchor(for:index) {
             let nyNight = photoRegionKeys[index] == "newyork" && part == .night
             let opacity = nyNight ? ManhattanMoon.opacity(at:now,place:locations[index]) : 1
             if opacity > 0 {
@@ -870,27 +875,7 @@ final class ClockView: NSView {
             guard seasonVerified[key]==true else{return cg}
             return ClockSeasonPhoto.render(cg,key:optics,month:stamp,south:locations[i].latitude<0)
         }
-        if let cached=photoCache[key] {
-            if draggingSize || photoDimensions[key]==nil {return cached}
-            let needed=sourceWidth(for:key,dimensions:photoDimensions[key]!)
-            if cached.size.width>=CGFloat(needed)-1 && cached.size.width<=CGFloat(needed*2) {return cached}
-        }
-        if CityPlate.all[key] != nil,let url=photoAssets[key],
-           let source=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
-           let metadata=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-           let w=metadata[kCGImagePropertyPixelWidth] as? Int,let h=metadata[kCGImagePropertyPixelHeight] as? Int {
-            let size=CGSize(width:w,height:h)
-            photoDimensions[key]=size
-            let maxPixel=sourceWidth(for:key,dimensions:size)
-            let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,
-                kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:maxPixel,
-                kCGImageSourceShouldCacheImmediately:true]
-            if let cg=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) {
-                let image=NSImage(cgImage:season(cg,url),size:NSSize(width:cg.width,height:cg.height))
-                photoCache[key]=image
-                return image
-            }
-        }
+        if let cached=photoCache[key] {return cached}
         // Budget modest camera headroom, including the enlarged bridge.
         let movingOriginal = city=="brazil" || city=="newyork"
         let budget = movingOriginal ? max(1024,photoRasterWidth*5/4):photoRasterWidth+128
@@ -1098,6 +1083,9 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var closeButton: NSButton!
     var cityPicker: CityPicker?
     var layoutButton: GlassButton?
+    #if WIDGET_CHECKS
+    var toolbarMenuCheck:((NSMenu)->Void)?
+    #endif
     var locationsButton: ClockLocationsButton!
     var resizeHandle: ResizeHandle!
     let weatherNetwork=NWPathMonitor()
@@ -1165,10 +1153,16 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var sessionLocked=false
     var sessionInactive=false
     var activitySuspended:Bool {displaySleeping || sessionSuspended}
-    var contentVisible:Bool {
+    var panelVisible:Bool {
         guard let panel else{return false}
-        return (panel.isVisible && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)) || cityPicker?.panel.isVisible == true
+        return panel.isVisible && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
     }
+    var pickerVisible:Bool {
+        guard let picker=cityPicker?.panel else{return false}
+        return picker.isVisible && picker.isOnActiveSpace && picker.occlusionState.contains(.visible)
+    }
+    var contentVisible:Bool {panelVisible || pickerVisible}
+    var weatherCacheDirty=false
     var weatherAttempts: [Int:Date] = [:]
     var weatherBatch: [Int] = []
     let weatherCache=ClockWeatherCache.url
@@ -1280,14 +1274,22 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         locationsButton?.setAccessibilityLabel(W.t("选择时区"));locationsButton?.toolTip=W.t("搜索、重命名与排序城市")
         closeButton?.setAccessibilityLabel(W.t("关闭"));closeButton?.toolTip=W.t("关闭")
         resizeHandle?.setAccessibilityLabel(W.t("拖动右下角调整大小"))
+        #if !BASIC
+        layoutButton?.toolTip=W.t("布局与动效")+" · "+clock.design.style.title+" · "+motionModeLabel
+        layoutButton?.setAccessibilityLabel(W.t("布局与动效"))
+        #else
         layoutButton?.toolTip=W.t("桌面布局")+" · "+clock.design.style.title
         layoutButton?.setAccessibilityLabel(W.t("桌面布局"))
+        #endif
         (root as? ClockPanelContent)?.refreshControls()
         resizeHandle?.frame=NSRect(x:root.bounds.width-32,y:2,width:30,height:30)
         clock.needsDisplay=true
         #if !BASIC
         if scrolling || clock.draggingSize {motion?.layoutDuringInteraction()} else {motion?.refresh()}
         #endif
+        // Scrolling, resizing, and changing cities/design reveal new visible cards.
+        // Once settled, request only those cards, never the hidden list.
+        if !scrolling && !clock.draggingSize {weatherTargetsChanged()}
     }
     func windowDidBecomeKey(_ notification:Notification) {
         (panel?.contentView as? ClockPanelContent)?.refreshControls()
@@ -1295,19 +1297,56 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResignKey(_ notification:Notification) {
         (panel?.contentView as? ClockPanelContent)?.refreshControls()
     }
-    func nextWeatherBatch(at now:Date) -> [Int] {
-        let due = clock.selectedLocations.sorted().filter { i in
+    func visibleWeatherCities() -> Set<Int> {
+        let needsWeather=clock.design.weather
+        #if !BASIC
+        let dynamicOnly=dynamicWeather && clock.photoStyle
+        guard needsWeather || dynamicOnly else{return []}
+        #else
+        guard needsWeather else{return []}
+        #endif
+        let canvas=clock.canvas,grid=clock.grid
+        return Set(clock.displayedCities.enumerated().compactMap { slot,i in
+            #if !BASIC
+            guard needsWeather || (dynamicOnly && motionEnabled(i)) else{return nil}
+            #else
+            guard needsWeather else{return nil}
+            #endif
+            let card=canvas.card(top:clock.layoutHeight-10-CGFloat(grid.row(slot)*100),slot:slot)
+            let offset=canvas.offset(slot)
+            return card.offsetBy(dx:offset.x,dy:offset.y).intersects(clock.bounds) ? i:nil
+        })
+    }
+    func nextWeatherBatch(at now:Date,targets:Set<Int>?=nil) -> [Int] {
+        let requested=targets ?? clock.selectedLocations
+        let due = requested.intersection(clock.selectedLocations).sorted().filter { i in
             let last = max(weatherAttempts[i] ?? .distantPast, clock.confirmedWeather[i] ?? .distantPast)
-            let retry:TimeInterval = clock.confirmedWeather[i] == nil && clock.selectedLocations.count<=10 ? 180 : 600
+            let retry:TimeInterval = clock.confirmedWeather[i] == nil && requested.count<=10 ? 180 : 600
             return now.timeIntervalSince(last) >= retry || last > now
         }
         return Array(due.prefix(10))
     }
-    func fetchWeather() {
-        guard weatherOnline, !activitySuspended, contentVisible, !weatherBusy else { return }
-        let now = Date()
-        let batch = nextWeatherBatch(at:now)
-        guard !batch.isEmpty else { return }
+    // A separate city picker can remain visible while the weather-bearing
+    // panel is hidden. Cancel both owned requests when their target disappears.
+    func weatherTargetsChanged() {
+        guard panelVisible,!activitySuspended else {
+            if weatherBusy || warningRequestID != nil || clock?.warning != nil {cancelWeather()}
+            else {flushWeatherCache()}
+            return
+        }
+        let targets=visibleWeatherCities()
+        if weatherBusy && targets.isDisjoint(with:weatherBatch) {cancelWeather(keepWarning:true)}
+        #if !BASIC
+        if (warningRequestID != nil || clock.warning != nil) && !warningEligible {resetWarning()}
+        #endif
+        fetchWeather(targets:targets)
+    }
+    func fetchWeather(targets:Set<Int>?=nil) {
+        guard !weatherBusy else{return}
+        guard weatherOnline,!activitySuspended,panelVisible,!scrolling,!clock.draggingSize else {flushWeatherCache();return}
+        let now=Date()
+        let batch=nextWeatherBatch(at:now,targets:targets ?? visibleWeatherCities())
+        guard !batch.isEmpty else {flushWeatherCache();return}
         weatherBusy = true
         weatherBatch = batch
         for i in batch { weatherAttempts[i] = now }
@@ -1337,23 +1376,54 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for index in batch {clock.confirmedWeather[index]=readings[index]?.fetched}
         defer {
             if batch.contains(0) {fetchWarning()}
-            if !batch.isEmpty {clock.needsDisplay=true;refreshMotion()}
+            if !batch.isEmpty && panelVisible {clock.needsDisplay=true;refreshMotion()}
         }
         if !readings.isEmpty {
-            clock.weather.merge(readings) {_,new in new};clock.needsDisplay=true
-            try? FileManager.default.createDirectory(at:weatherCache.deletingLastPathComponent(),withIntermediateDirectories:true)
-            if let data=try? ClockWeatherCache.encode(clock.weather) {try? data.write(to:weatherCache,options:.atomic)}
+            clock.weather.merge(readings) {_,new in new};weatherCacheDirty=true
+            if panelVisible {clock.needsDisplay=true}
             if let path=snapshotPath {capture(path)}
         }
     }
-    func cancelWeather() {
-        resetWarning()
+    func flushWeatherCache() {
+        guard weatherCacheDirty,let clock else{return}
+        do {
+            try FileManager.default.createDirectory(at:weatherCache.deletingLastPathComponent(),withIntermediateDirectories:true)
+            let data=try ClockWeatherCache.encode(clock.weather)
+            try data.write(to:weatherCache,options:.atomic);weatherCacheDirty=false
+        } catch { /* Keep dirty for the next settled refresh. */ }
+    }
+    func cancelWeather(keepWarning:Bool=false) {
+        flushWeatherCache()
+        if !keepWarning {resetWarning()}
         for i in weatherBatch { weatherAttempts[i] = nil }
         weatherBatch = []
         weatherRequestID=nil;weatherTask?.cancel();weatherTask=nil;weatherBusy=false
     }
     func applicationWillTerminate(_ notification:Notification) {
         timer?.invalidate();timer=nil;cancelWeather();weatherNetwork.cancel()
+    }
+    // Shared by normal startup and the isolated native toolbar regression fixture.
+    func installToolbar(in root:ClockPanelContent) {
+        root.addSubview(root.toolbarPlate)
+        let close = GlassButton(frame:.zero)
+        close.onPhoto=true;close.imagePosition = .imageOnly
+        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭巴西时钟")
+        close.imageScaling = .scaleProportionallyDown; close.isBordered = false; close.bezelStyle = .inline
+        close.contentTintColor = .white.withAlphaComponent(0.75); close.target = self; close.action = #selector(quit)
+        close.setAccessibilityLabel("关闭巴西时钟"); root.addSubview(close)
+        closeButton=close
+        let picker = ClockLocationsButton(frame: .zero)
+        picker.onPhoto=true;picker.imagePosition = .imageOnly
+        picker.image = NSImage(systemSymbolName: "globe", accessibilityDescription: "选择时区")
+        picker.imageScaling = .scaleProportionallyDown; picker.isBordered = false; picker.bezelStyle = .inline
+        picker.contentTintColor = .white.withAlphaComponent(0.9)
+        picker.target = self; picker.action = #selector(showLocationsMenu(_:))
+        picker.setAccessibilityLabel("选择时区"); picker.toolTip = "搜索、重命名与排序城市"
+        root.addSubview(picker); locationsButton = picker
+        let styles=GlassButton(image:NSImage(systemSymbolName:"slider.horizontal.3",accessibilityDescription:nil)!,target:self,action:#selector(openDesign(_:)))
+        styles.onPhoto=true;styles.isBordered=false;styles.imagePosition = .imageOnly
+        layoutButton=styles;root.addSubview(styles)
+        root.refreshControls()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if NSRunningApplication.runningApplications(withBundleIdentifier: "local.brazil.desktop-clock").count > 1 { NSApp.terminate(nil); return }
@@ -1392,38 +1462,20 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clock.setAccessibilityElement(true); clock.setAccessibilityRole(.group)
         clock.setAccessibilityHelp("每分钟更新，拖动调整位置，右上角可选择时区。")
         root.addSubview(clock)
-        for index in locations.indices {
-            let location = locations[index]
-            let hit = NSButton(frame: .zero)
-            hit.title = ""; hit.isBordered = false; hit.tag = index
-            hit.target = self; hit.action = #selector(showZoneInfo(_:))
-            hit.setAccessibilityLabel(location.title + "，点击解释时区")
+        func hitButton(_ index:Int,action:Selector)->NSButton {
+            let hit=NSButton(frame:.zero)
+            hit.title="";hit.isBordered=false;hit.tag=index
+            hit.target=self;hit.action=action;root.addSubview(hit)
+            return hit
+        }
+        zoneButtons=locations.indices.map { index in
+            let hit=hitButton(index,action:#selector(showZoneInfo(_:)))
+            hit.setAccessibilityLabel(locations[index].title + "，点击解释时区")
             hit.toolTip = "点击解释时区、夏令时和深圳时间差"
-            root.addSubview(hit); zoneButtons.append(hit)
+            return hit
         }
-        for index in locations.indices {
-            let hit=NSButton(frame:.zero);hit.title="";hit.isBordered=false;hit.tag=index
-            hit.target=self;hit.action = #selector(showHolidayInfo(_:));root.addSubview(hit);holidayButtons.append(hit)
-        }
-        root.addSubview(root.toolbarPlate)
-        let close = GlassButton(frame: NSRect(x: size.width-25, y: size.height-25, width: 18, height: 18))
-        close.onPhoto=true;close.imagePosition = .imageOnly
-        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭巴西时钟")
-        close.imageScaling = .scaleProportionallyDown; close.isBordered = false; close.bezelStyle = .inline
-        close.contentTintColor = .white.withAlphaComponent(0.75); close.target = self; close.action = #selector(quit)
-        close.setAccessibilityLabel("关闭巴西时钟"); root.addSubview(close)
-        closeButton=close
-        let picker = ClockLocationsButton(frame: .zero)
-        picker.onPhoto=true;picker.imagePosition = .imageOnly
-        picker.image = NSImage(systemSymbolName: "globe", accessibilityDescription: "选择时区")
-        picker.imageScaling = .scaleProportionallyDown; picker.isBordered = false; picker.bezelStyle = .inline
-        picker.contentTintColor = .white.withAlphaComponent(0.9)
-        picker.target = self; picker.action = #selector(showLocationsMenu(_:))
-        picker.setAccessibilityLabel("选择时区"); picker.toolTip = "搜索、重命名与排序城市"
-        root.addSubview(picker); locationsButton = picker
-        let styles=GlassButton(image:NSImage(systemSymbolName:"slider.horizontal.3",accessibilityDescription:nil)!,target:self,action:#selector(openDesign(_:)))
-        styles.onPhoto=true;styles.isBordered=false;styles.imagePosition = .imageOnly
-        layoutButton=styles;root.addSubview(styles)
+        holidayButtons=locations.indices.map {hitButton($0,action:#selector(showHolidayInfo(_:)))}
+        installToolbar(in:root)
         resizeHandle=ResizeHandle(frame:NSRect(x:size.width-32,y:6,width:24,height:24));resizeHandle.controller=self
         resizeHandle.setAccessibilityElement(true);resizeHandle.setAccessibilityLabel("拖动右下角调整大小")
         root.addSubview(resizeHandle)
@@ -1515,18 +1567,41 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func togglePrimary(_ sender:NSButton) {
         worldChoose(worldItem("",clock.design.style.prefix+"primary",sender.state == .on ? photoRegionKeys[sender.tag]:"auto"))
     }
+    static func nextTickInterval(now:Date,visible:Bool,warmCachePending:Bool)->TimeInterval {
+        // Visible supported zones change their HH:mm on this boundary.
+        if visible {return 60-now.timeIntervalSince1970.truncatingRemainder(dividingBy:60)+0.05}
+        // One minute to age out the warm cache, then a coarse visibility
+        // fallback only. AppKit/space notifications resume immediately.
+        return warmCachePending ? 60 : 300
+    }
+    private var warmCachePending:Bool {
+        #if !BASIC
+        return motion?.defersDrawing != true
+        #else
+        return false
+        #endif
+    }
     func scheduleMinuteTick() {
-        timer?.invalidate()
+        timer?.invalidate();timer=nil
         guard !activitySuspended else{return}
-        let now = Date().timeIntervalSince1970
-        // Each supported zone changes its displayed HH:mm on this boundary.
-        let next = Timer(timeInterval: 60 - now.truncatingRemainder(dividingBy:60) + 0.05, repeats:false) { [weak self] _ in self?.tick() }
-        next.tolerance = 1.0; RunLoop.main.add(next,forMode:.common); timer=next
+        let visible=contentVisible || snapshotPath != nil
+        let delay=Self.nextTickInterval(now:Date(),visible:visible,warmCachePending:warmCachePending)
+        let next=Timer(timeInterval:delay,repeats:false) { [weak self] _ in self?.tick() }
+        next.tolerance = visible ? 1.0 : min(5,delay/10);RunLoop.main.add(next,forMode:.common);timer=next
     }
     @objc func tick() {
         guard !activitySuspended else{return}
+        let mainVisible=panelVisible || snapshotPath != nil
+        if !mainVisible {
+            // Never relayout hidden clock cards just for the independent picker.
+            refreshMotion()
+            if pickerVisible,let picker=cityPicker {
+                clock.now=Date()
+                if picker.panel.firstResponder as? NSTextView == nil || picker.search.currentEditor() != nil {picker.refreshTimes()}
+            }
+            scheduleMinuteTick();return
+        }
         scheduleMinuteTick()
-        guard contentVisible || snapshotPath != nil else{return}
         let instant=Date()
         #if !BASIC
         // Animate a visible, ordinary minute crossing only. A wake or hidden
@@ -1547,8 +1622,8 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
         clock.now = instant; clock.prunePhotos(); clock.needsDisplay = true
         firstTick = firstTick ?? clock.now; tickCount += 1
-        layoutContent();fetchWeather()
-        if let picker = cityPicker, picker.panel.isVisible, picker.panel.firstResponder as? NSTextView == nil || picker.search.currentEditor() != nil {
+        layoutContent()
+        if let picker = cityPicker, pickerVisible, picker.panel.firstResponder as? NSTextView == nil || picker.search.currentEditor() != nil {
             picker.refreshTimes()
         }
         updateClockAccessibility()
@@ -1595,9 +1670,17 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sessionSuspended=next
         if next {suspendContent()} else if !activitySuspended {tick()}
     }
-    @objc private func contentVisibilityChanged() {
+    @objc func contentVisibilityChanged() {
         guard !activitySuspended else{return}
-        if contentVisible {tick()} else if weatherBusy {cancelWeather()}
+        if !panelVisible {weatherTargetsChanged()}
+        if contentVisible {tick()}
+        else {
+            refreshMotion()
+            // Do not keep resetting a pending short maintenance timer on each
+            // duplicate occlusion notification; shorten a coarse timer only
+            // when a newly hidden panel has something to age out.
+            if timer?.isValid != true || (warmCachePending && (timer?.fireDate.timeIntervalSinceNow ?? 0)>60) {scheduleMinuteTick()}
+        }
     }
     @objc func refitScreen() { resize(to:preferredWidth,anchor:panel.frame,saveWidth:false) }
     @objc func position() {
@@ -1655,7 +1738,10 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func showLocationsMenu(_ sender: NSButton) {
         activePopover?.close()
-        if cityPicker == nil { cityPicker = CityPicker(self) }
+        if cityPicker == nil {
+            let picker=CityPicker(self);cityPicker=picker
+            NotificationCenter.default.addObserver(self,selector:#selector(contentVisibilityChanged),name:NSWindow.didChangeOcclusionStateNotification,object:picker.panel)
+        }
         cityPicker?.present()
     }
     @objc func toggleLocation(_ sender: NSMenuItem) {
@@ -1687,7 +1773,6 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clock.manualOrder = kept + selected.subtracting(kept).sorted()
         settings.set(clock.manualOrder.map { photoRegionKeys[$0] },forKey:"clockOrder")
         clock.selectedLocations = selected
-        if timer != nil { fetchWeather() }
         clock.now = Date()
         clock.prunePhotos()
         settings.set(selected.sorted().map { photoRegionKeys[$0] }, forKey: clockLocationSettingsKey)
@@ -1719,13 +1804,7 @@ final class ClockController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if W.hasTools {add("时钟工具",action:#selector(launchTools))}
         if W.enabled("formats") {menu.sub(W.t("时间与温度"),formatMenu())}
         menu.sub(W.t("增强功能"),extrasMenu())
-        if W.enabled("motion") {
-            let modes=NSMenu()
-            for (key,title) in motionChoices {modes.addItem(worldItem(W.t(title),"world.motion",key,motionMode==key))}
-            menu.sub(W.t("城市动效"),modes)
-            add("动态天气",action:#selector(toggleDynamicWeather(_:)),checked:dynamicWeather)
-            menu.items.last?.isEnabled = motionMode != "static"
-        }
+        addMotionControls(to:menu)
         #endif
         menu.addItem(.separator())
         add("彩色风 · 地标剪影", action: #selector(useColorStyle), checked: !clock.photoStyle)

@@ -141,7 +141,8 @@ extension ClockController {
         settings.set(!dynamicWeatherPreference,forKey:"world.dynamicWeather")
         item.state=dynamicWeather ? .on:.off
         if !dynamicWeather { resetWarning() }
-        refreshMotion()
+        refreshMotion();weatherTargetsChanged()
+        if dynamicWeather {fetchWarning()}
     }
 }
 #endif

@@ -92,13 +92,17 @@ extension CityPicker {
             toggle("world.disable","启用增强功能",enabled,"sparkles")
             if enabled {
                 #if !BASIC
-                _ = line(W.t("城市动效"),22)
-                let modes=GlassSegments(labels:motionChoices.map{W.t($0.1)},trackingMode:.selectOne,target:self,action:#selector(changeMotion(_:)))
-                modes.selectionColor = .systemBlue
-                modes.setAccessibilityLabel(W.t("城市动效"));modes.segmentDistribution = .fillEqually
-                modes.selectedSegment=motionChoices.firstIndex{$0.0==owner.motionMode} ?? 0
-                modes.frame=NSRect(x:3,y:0,width:width-6,height:34)
-                rows.append(modes)
+                if W.enabled("motion") {
+                    _ = line(W.t("全局动效"),22)
+                    let modes=GlassSegments(labels:motionChoices.map{W.t($0.1)},trackingMode:.selectOne,target:self,action:#selector(changeMotion(_:)))
+                    modes.selectionColor = .systemBlue
+                    modes.setAccessibilityLabel(W.t("全局动效"));modes.segmentDistribution = .fillEqually
+                    modes.selectedSegment=motionChoices.firstIndex{$0.0==owner.motionMode} ?? 0
+                    modes.frame=NSRect(x:3,y:0,width:width-6,height:34)
+                    rows.append(modes)
+                } else {
+                    toggle("world.feature.motion","启用城市动效",false,"sparkles")
+                }
                 #endif
                 if W.enabled("formats") {
                     let row=NSView(frame:NSRect(x:0,y:0,width:width,height:44))

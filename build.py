@@ -84,7 +84,7 @@ def build(tmp, args):
     run("codesign", "--verify", "--deep", "--strict", app)
     (stage / "Applications").symlink_to("/Applications")
     run("hdiutil", "create", "-fs", "HFS+", "-format", "UDZO", "-volname", "Gojo World Clock",
-        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.15-arm64.dmg")
+        "-srcfolder", stage, args.out / "Gojo-World-Clock-4.2.21-arm64.dmg")
 
 
 if __name__ == "__main__":

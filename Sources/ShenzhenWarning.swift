@@ -39,12 +39,19 @@ struct ShenzhenWarning {
 extension ClockController {
     func resetWarning() {
         warningTask?.cancel();warningTask=nil;warningRequestID=nil
-        clock?.warning=nil
+        if clock?.warning != nil {clock?.warning=nil}
     }
+    #if !BASIC
+    var warningEligible:Bool {
+        weatherOnline && !activitySuspended && panelVisible && dynamicWeather
+            && motionEnabled(0) && clock.photoStyle && visibleWeatherCities().contains(0)
+            && clock.liveWeather(0) != nil
+    }
+    #endif
     func fetchWarning() {
         #if !BASIC
-        guard dynamicWeather,motionMode != "static",motionEnabled(0),clock.photoStyle,
-              clock.liveWeather(0) != nil else{resetWarning();return}
+        guard warningEligible else{resetWarning();return}
+        guard warningRequestID == nil else{return}
         let id=UUID()
         warningTask?.cancel();warningRequestID=id
         var request=URLRequest(url:ShenzhenWarning.source,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:12)
@@ -56,6 +63,7 @@ extension ClockController {
             let result=notice
             DispatchQueue.main.async {
                 guard let self,self.warningRequestID==id else{return}
+                guard self.warningEligible else{self.resetWarning();return}
                 self.warningTask=nil;self.warningRequestID=nil
                 if self.clock.warning != nil || result != nil {
                     self.clock.warning=result;self.clock.needsDisplay=true;self.refreshMotion()

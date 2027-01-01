@@ -102,7 +102,9 @@ extension ClockCanvas {
     }
     func controlArea(_ slot:Int,_ card:NSRect)->Bool {
         let d=offset(slot)
-        return card.maxX+d.x>size.width-70/scale && card.maxY+d.y>size.height-42/scale
+        let panelBounds=CGRect(x:0,y:0,width:size.width*scale,height:size.height*scale)
+        let c=CGRect(x:(card.minX+d.x)*scale,y:(card.minY+d.y)*scale,width:card.width*scale,height:card.height*scale)
+        return c.intersects(ClockToolbarGeometry.plate(in:panelBounds,scale:scale).insetBy(dx:-3,dy:-3))
     }
 }
 
@@ -143,48 +145,95 @@ extension ClockController {
         }
         return m
     }
+    func toolbarSettingsMenu()->NSMenu {
+        let m=designMenu()
+        #if !BASIC
+        m.addItem(.separator());addMotionControls(to:m)
+        #endif
+        return m
+    }
     @objc func openDesign(_ button:NSButton) {
-        designMenu().popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.minY-3),in:button)
+        let m=toolbarSettingsMenu()
+        #if WIDGET_CHECKS
+        if let present=toolbarMenuCheck {present(m);return}
+        #endif
+        m.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.minY-3),in:button)
     }
 }
 
-// Track the panel instead of each card, so the controls don't flicker when
-// the pointer crosses a label or the animation surface.
+// One geometry definition for real AppKit buttons and card exclusion areas.
+enum ClockToolbarGeometry {
+    static let width:CGFloat=82, height:CGFloat=24
+    static func plate(in bounds:NSRect,scale:CGFloat)->NSRect {
+        let inset=max(7,ceil((24*scale-12)*0.293)+3)
+        return NSRect(x:bounds.maxX-inset-width,y:bounds.maxY-inset-height,width:width,height:height)
+    }
+    static func button(_ slot:CGFloat,in plate:NSRect)->NSRect {
+        NSRect(x:plate.maxX-26-slot*27,y:plate.minY,width:24,height:24)
+    }
+}
+
+// Desktop panels are nonactivating; never make essential controls depend on
+// key-window or pointer events. Individual buttons still provide hover feedback.
 final class ClockPanelContent:NSView {
     let toolbarPlate=PhotoToolbar()
     weak var owner:ClockController?
-    private var area:NSTrackingArea?
-    private var hovering=false
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area {removeTrackingArea(area)}
-        let next=NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeAlways,.mouseEnteredAndExited],owner:self,userInfo:nil)
-        addTrackingArea(next);area=next
-        if let window {
-            hovering=bounds.contains(convert(window.mouseLocationOutsideOfEventStream,from:nil))
-            refreshControls()
-        }
-    }
-    override func mouseEntered(with event:NSEvent){hovering=true;refreshControls()}
-    override func mouseExited(with event:NSEvent){hovering=false;refreshControls()}
     func refreshControls() {
         guard let owner,let view=owner.clock else{return}
-        let classic=view.design.style == .classic
-        let show=classic || hovering || window?.isKeyWindow==true || NSWorkspace.shared.isVoiceOverEnabled
-        // Keep the capsule clear of the scaled corner, including in classic mode.
-        let inset=max(7,ceil((24*view.canvas.scale-12)*0.293)+3)
-        let right=bounds.maxX-inset, bottom=bounds.maxY-inset-24
-        let width:CGFloat=classic ? 55:82
-        toolbarPlate.frame=NSRect(x:right-width,y:bottom,width:width,height:24)
-        func buttonFrame(_ slot:CGFloat)->NSRect {
-            NSRect(x:right-26-slot*27,y:bottom,width:24,height:24)
+        let plate=ClockToolbarGeometry.plate(in:bounds,scale:view.canvas.scale)
+        toolbarPlate.frame=plate;toolbarPlate.isHidden=false
+        let controls:[NSButton?]=[owner.closeButton,owner.locationsButton,owner.layoutButton]
+        for (slot,button) in controls.enumerated() {
+            button?.frame=ClockToolbarGeometry.button(CGFloat(slot),in:plate)
+            button?.isHidden=false
         }
-        owner.closeButton?.frame=buttonFrame(0)
-        owner.locationsButton?.frame=buttonFrame(1)
-        owner.layoutButton?.frame=buttonFrame(2)
-        toolbarPlate.isHidden = !show
-        owner.locationsButton?.isHidden = !show
-        owner.layoutButton?.isHidden = !show || classic
-        owner.closeButton?.isHidden = !show
     }
 }
+
+#if !BASIC
+extension ClockController {
+    var motionModeLabel:String {W.t(motionChoices.first(where:{$0.0==motionMode})?.1 ?? "动效关闭")}
+    func globalMotionMenu()->NSMenu {
+        let m=NSMenu();m.autoenablesItems=false
+        let available=W.enabled("motion")
+        if !available {
+            if settings.bool(forKey:"world.disable") {
+                m.addItem(worldItem(W.t("启用增强功能"),"world.disable","off"))
+            } else {
+                m.addItem(worldItem(W.t("启用城市动效"),"world.feature.motion","on"))
+            }
+            m.addItem(.separator())
+        }
+        for (key,title) in motionChoices {
+            let item=worldItem(W.t(title),"world.motion",key,motionMode==key)
+            item.isEnabled=available;m.addItem(item)
+        }
+        return m
+    }
+    func cityMotionItem(_ i:Int,title:String)->NSMenuItem {
+        let item=NSMenuItem(title:title,action:#selector(toggleMotionCity(_:)),keyEquivalent:"")
+        item.target=self;item.tag=i;item.state=motionEnabled(i) ? .on:.off
+        return item
+    }
+    func singleCityMotionMenu()->NSMenu {
+        let m=NSMenu();m.autoenablesItems=false
+        if motionMode=="static" {
+            let note=NSMenuItem(title:W.t("全局已关闭 · 以下为保存偏好"),action:nil,keyEquivalent:"")
+            note.isEnabled=false;m.addItem(note);m.addItem(.separator())
+        }
+        for i in clock.displayedCities {
+            let title=clock.aliases[photoRegionKeys[i]] ?? W.city(i,W.ui)
+            m.addItem(cityMotionItem(i,title:clockCities[i].flag+"  "+title))
+        }
+        return m
+    }
+    func addMotionControls(to m:NSMenu) {
+        m.autoenablesItems=false
+        m.sub(W.t("全局动效")+" · "+motionModeLabel,globalMotionMenu())
+        m.sub(W.t("单城动效"),singleCityMotionMenu())
+        let weather=NSMenuItem(title:W.t("动态天气"),action:#selector(toggleDynamicWeather(_:)),keyEquivalent:"")
+        weather.target=self;weather.state=dynamicWeather ? .on:.off
+        weather.isEnabled=motionMode != "static";m.addItem(weather)
+    }
+}
+#endif

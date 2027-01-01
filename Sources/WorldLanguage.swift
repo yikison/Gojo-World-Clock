@@ -204,6 +204,9 @@ extension ClockController {
         #endif
         if k=="world.layout" || k.hasPrefix("world.layout.") {clock.applyDesign(settings)}
         worldRefresh(k=="world.disable" || k=="world.feature.compact")
+        #if !BASIC
+        if k=="world.motion" && v != "static" {fetchWarning()}
+        #endif
     }
     func worldItem(_ title:String,_ k:String,_ value:String,_ checked:Bool?=nil)->NSMenuItem {
         let item=NSMenuItem(title:title,action:#selector(worldChoose(_:)),keyEquivalent:"")

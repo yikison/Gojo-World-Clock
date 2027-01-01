@@ -279,10 +279,8 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         languages.target=self;languages.tag=b.tag
         if W.enabled("formats"){m.sub(W.t("时间与温度"),owner.formatMenu(b.tag))}
         #if !BASIC
-        if W.enabled("motion") {
-            let opt=m.addItem(withTitle:W.t("城市动效"),action:#selector(ClockController.toggleMotionCity(_:)),keyEquivalent:"")
-            opt.target=owner;opt.tag=b.tag;opt.state=owner.motionEnabled(b.tag) ? .on:.off
-        }
+        let caption=owner.motionMode=="static" ? W.t("单城动效 · 保存偏好") : W.t("单城动效")
+        m.addItem(owner.cityMotionItem(b.tag,title:caption))
         #endif
         if W.hasTools {
             let item=m.addItem(withTitle:W.t("时钟工具"),action:#selector(cityTool(_:)),keyEquivalent:"")
@@ -365,6 +363,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
     func present() {
         closeSheet()
+        clock.now=Date() // The main clock may have been hidden for several minutes.
         refresh()
         if !panel.isVisible, let screen = owner.panel.screen?.visibleFrame {
             let anchor = owner.panel.frame
@@ -375,6 +374,7 @@ final class CityPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(search)
         search.selectText(nil)
+        owner.scheduleMinuteTick()
     }
 
     private func suspendGroupEditing() {

@@ -42,7 +42,6 @@ enum Horizon {
     ]
     static func heights(_ key:String,_ map:SceneMap)->[Float] {
         if let plate=WeatherPlate.find(key) {return plate.horizon()}
-        if let plate=CityPlate.all[key] {return plate.horizon()}
         var top=Float(map.sky[3])
         var cuts:[(Float,Float,Float)]=[]
         switch key.split(separator:"-").first {

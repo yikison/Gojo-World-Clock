@@ -147,6 +147,15 @@ float3 cameraDetail(texture2d<float> image,float2 pos,float3 center,float amount
     return clamp(center+gain*clamp(diff,-.058,.058),min(low,center),max(high,center));
 }
 
+float2 clockPanelInset(constant Params &p,float2 px) {
+    float2 panel=p.tile.xy/p.screen.zw;
+    float2 pos=p.screen.xy*panel+px;
+    return min(pos,panel-pos);
+}
+float clockPanelRim(float2 inset) {
+    return 24.-length(max(24.-inset,float2(0.)));
+}
+
 fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
                         texture2d<float> photo [[texture(0)]],texture2d<float> sky [[texture(1)]],
                         texture2d<float> mask [[texture(2)]],texture2d<float> caption [[texture(3)]],
@@ -283,10 +292,8 @@ fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
         float open=smoothstep(50.,117.,min(px.y,p.tile.y-px.y));
         float room=smoothstep(147.,220.,p.tile.y)*open;
         fade=mix(fade,1.,room*wetSky);
-        float2 panel=p.tile.xy/p.screen.zw;
-        float2 pos=p.screen.xy*panel+px;
-        float2 inset=min(pos,panel-pos);
-        float rim=24.-length(max(24.-inset,float2(0.)));
+        float2 inset=clockPanelInset(p,px);
+        float rim=clockPanelRim(inset);
         if(all(inset<24.)) fade*=smoothstep(.0,1.,rim);
     }
     if(p.crop.x<-.0001) {
@@ -304,10 +311,8 @@ fragment float4 weather(Vertex in [[stage_in]],constant Params &p [[buffer(0)]],
         // The panorama card itself is square. Respect the outer AppKit
         // window's rounded clip even when rendering directly to a bitmap.
         if(p.tile.w==1.) {
-            float2 panel=p.tile.xy/p.screen.zw;
-            float2 pos=p.screen.xy*panel+px;
-            float2 inset=min(pos,panel-pos);
-            float rim=24.-length(max(24.-inset,float2(0.)));
+            float2 inset=clockPanelInset(p,px);
+            float rim=clockPanelRim(inset);
             alpha*=smoothstep(1.5,3.,rim);
             float reach=min(p.tile.x*.94,149.+clamp(.36*p.tile.x,95.,172.));
             shoulder=(night ? .61:.79)*(1.-smoothstep(.26,1.,px.x/reach));

@@ -64,10 +64,6 @@ struct SceneMap:Decodable {
         }
         return maps
     }()
-    static func project(_ box:[CGFloat],image:NSRect)->NSRect {
-        NSRect(x:image.minX+image.width*box[0]/100,y:image.maxY-image.height*box[3]/100,
-               width:image.width*(box[2]-box[0])/100,height:image.height*(box[3]-box[1])/100)
-    }
 }
 
 // Only the photo crop, exclusion mask and light parameters belong to a card.
@@ -200,9 +196,6 @@ final class ClockScene {
         if changed {projected=image;clip=frame;caption=nil;trajectoryRevision+=1}
     }
 }
-private extension CGRect {
-    var centerPoint:CGPoint {CGPoint(x:midX,y:midY)}
-}
 
 enum ClockVisibility {
     // WindowServer rectangles use a top-left origin on the primary display.
@@ -273,7 +266,6 @@ final class ClockMotion:NSObject {
     private var powerObserver:CFRunLoopSource?
     private var locked=false,sessionInactive=false
     private var covers=[CGRect]()
-    private var hitTestDesktop=false
     private var lastProbedMode:String?
     private var economy=false
     private(set) var allowed=false
@@ -281,7 +273,6 @@ final class ClockMotion:NSObject {
     private var pausedScenes=[Int:ClockScene]()
     private(set) var defersDrawing=false
     private var lastWindowFrame=CGRect.null
-    private var needsHitTest=false
     var watching:Bool {watch?.isValid==true}
     init(_ owner:ClockController) {
         self.owner=owner;super.init()
@@ -347,7 +338,7 @@ final class ClockMotion:NSObject {
     }
     private func pause(keepPresentation:Bool=false) {
         display.stop(keepPresentation:keepPresentation)
-        allowed=false;covers=[];needsHitTest=false
+        allowed=false;covers=[]
         scenes.removeAll()
     }
     static func permitted(mode:String,photo:Bool,reduced:Bool,lowPower:Bool,suspended:Bool,space:Bool,visible:Bool)->Bool {
@@ -381,20 +372,28 @@ final class ClockMotion:NSObject {
         let now=CACurrentMediaTime()
         #endif
         simulated=false
-        let hidden = state.ordered && (!state.onSpace || !state.visible)
+        // Not ordered (or miniaturized) is hidden too; its idle cache must age out.
+        let hidden = !state.ordered || !state.onSpace || !state.visible
         if !hidden {hiddenSince=nil}
         else if hiddenSince==nil {hiddenSince=now}
         // Let brief occlusions reuse the current plates. Once AppKit confirms
         // sustained occlusion, rely on its notifications and the minute tick.
         let duration=hiddenSince.map{now-$0} ?? 0
         let asleep=owner.activitySuspended || state.sessionHidden
+        if owner.motionMode=="static" {
+            // Stop an already-started 0.36-second solar dissolve too.
+            v.layer?.removeAnimation(forKey:"solarChange")
+            surface.layer?.removeAnimation(forKey:"solarChange")
+        }
         if asleep || duration>=5 {
             // Small panels keep one warm set for a quick return. The minute
             // tick also checks this deadline, without an extra wakeup.
             let pixels=v.photoCache.values.reduce(0){$0+$1.size.width*$1.size.height}
             let warm = !asleep && duration<60 && pixels>0 && pixels<=3*1024*1024
+            let wasDeferred=defersDrawing
             defersDrawing = !warm
-            stop();v.discardRasters(keepPhotos:warm);return
+            // Already-cleared caches do not need repeat work on each minute.
+            stop();if !wasDeferred || !v.photoCache.isEmpty {v.discardRasters(keepPhotos:warm)};return
         }
         if defersDrawing {defersDrawing=false;v.needsDisplay=true}
         let mode=owner.motionMode
@@ -420,12 +419,10 @@ final class ClockMotion:NSObject {
         let nextCovers=checkConditions == nil ? ClockVisibility.covers(panel) : checkCovers.map {
             $0.offsetBy(dx:panel.frame.minX,dy:panel.frame.minY)
         }
-        hitTestDesktop=checkConditions==nil && !nextCovers.isEmpty
         #else
         let nextCovers=ClockVisibility.covers(panel)
-        hitTestDesktop = !nextCovers.isEmpty
         #endif
-        let changed=rebuild || !allowed || economy != nextEconomy || lastWindowFrame != panel.frame || covers != nextCovers || needsHitTest
+        let changed=rebuild || !allowed || economy != nextEconomy || lastWindowFrame != panel.frame || covers != nextCovers
         economy=nextEconomy;allowed=true;covers=nextCovers;lastWindowFrame=panel.frame
         if changed {layout()}
         // A visible border can keep AppKit's visibility bit set while the
@@ -440,7 +437,6 @@ final class ClockMotion:NSObject {
     func layout() {
         guard allowed,let owner,let v=owner.clock,let panel=owner.panel,let root=panel.contentView else{return}
         let blocks=covers.map{$0.offsetBy(dx:-panel.frame.minX,dy:-panel.frame.minY)}.filter{$0.intersects(root.bounds)}
-        needsHitTest=false
         CATransaction.begin();CATransaction.setDisableActions(true)
         defer {CATransaction.commit()}
         surface.frame=root.bounds
@@ -459,17 +455,11 @@ final class ClockMotion:NSObject {
             guard !visible.isNull,visible.width>=4,visible.height>=4,owner.motionEnabled(i) else{continue}
             let onScreen=displays.map{visible.intersection($0)}.filter{$0.width>=4 && $0.height>=4}
             guard !onScreen.isEmpty else{continue}
-            if !onScreen.contains(where:{ClockVisibility.exposed($0,behind:blocks)}) {
-                needsHitTest = needsHitTest || hitTestDesktop
-                guard hitTestDesktop,!owner.scrolling,!v.draggingSize else{continue}
-                // The center can still be hidden when Show Desktop exposes
-                // only the edge of a card. Sample its interior corners too.
-                let inset=visible.insetBy(dx:min(10,visible.width/4),dy:min(10,visible.height/4))
-                let points=[visible.centerPoint,CGPoint(x:inset.minX,y:inset.minY),
-                            CGPoint(x:inset.maxX,y:inset.minY),CGPoint(x:inset.minX,y:inset.maxY),
-                            CGPoint(x:inset.maxX,y:inset.maxY)]
-                guard points.contains(where:{NSWindow.windowNumber(at:panel.convertPoint(toScreen:$0),belowWindowWithWindowNumber:0)==panel.windowNumber}) else{continue}
-            }
+            // Geometry is conservative visual evidence. Mouse hit-testing is
+            // NOT a visibility test: opaque click-through windows still cover
+            // the photo even when they pass input to this underlying panel.
+            // Resume on the next actual occlusion/geometry notification or poll.
+            guard onScreen.contains(where:{ClockVisibility.exposed($0,behind:blocks)}) else{continue}
             let key=v.sceneKey(for:i),asset=v.photoKey(for:i)
             guard let map=SceneMap.all[asset],let image=v.backgroundPhoto(for:i) else{continue}
             let scene:ClockScene
@@ -504,7 +494,7 @@ final class ClockMotion:NSObject {
         simulated = !live;display.stop()
         economy=eco;allowed=true
         covers=blocks.map{$0.offsetBy(dx:origin.x,dy:origin.y)}
-        hitTestDesktop=false;layout()
+        layout()
     }
     #endif
 }
@@ -520,7 +510,8 @@ extension ClockController {
         let i=b.tag
         guard locations.indices.contains(i) else{return}
         settings.set(!motionEnabled(i),forKey:"world.animate."+photoRegionKeys[i])
-        motion?.refresh()
+        motion?.refresh();weatherTargetsChanged()
+        if i==0 && motionEnabled(0) {fetchWarning()}
         cityPicker?.refresh()
     }
 }

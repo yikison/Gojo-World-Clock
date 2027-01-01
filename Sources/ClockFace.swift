@@ -30,7 +30,7 @@ struct FaceLayout {
         let timeY=mid+(hasNotice ? min(10,h*0.08) : 0)
         let cityY=timeY+max(23,min(28,h*0.26))
         let dateY=timeY-min(28,h*0.245)
-        let reserved:CGFloat=controls ? 62/scale:0
+        let reserved:CGFloat=controls ? (ClockToolbarGeometry.width+8)/scale:0
         city=NSRect(x:left,y:cityY-10,width:max(42,right-left-reserved),height:20)
         time=NSRect(x:left-1,y:timeY-13,width:text.twelve ? 98:69,height:26)
         footer=NSRect(x:left,y:dateY-7,width:right-left,height:14)
